@@ -6,6 +6,7 @@ import fs from 'fs';
 import 'dotenv/config';
 import type {
   AdminAnnouncement,
+  AdminTeamMember,
   AnnouncementPriority,
   CmsPage,
   CryptoCurrency,
@@ -141,12 +142,51 @@ function isSafeHttpUrl(raw: string): boolean {
   }
 }
 
-// Attach bearer token user
+const SESSION_COOKIE_NAME = 'playhive_session';
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) out[key] = decodeURIComponent(val);
+  }
+  return out;
+}
+
+function setSessionCookie(res: express.Response, token: string) {
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: IS_PROD,
+    path: '/',
+    maxAge: 1000 * 60 * 60 * 24 * 7,
+  });
+}
+
+function clearSessionCookie(res: express.Response) {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: IS_PROD,
+    path: '/',
+  });
+}
+
+// Attach bearer token or HttpOnly session cookie user
 function getAuthUser(req: express.Request): UserProfile | null {
   const auth = req.headers.authorization || '';
-  if (!auth.startsWith('Bearer ')) return null;
-  const token = auth.slice(7).trim();
-  return store.getUserByToken(token);
+  if (auth.startsWith('Bearer ')) {
+    const token = auth.slice(7).trim();
+    const byHeader = store.getUserByToken(token);
+    if (byHeader) return byHeader;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  return cookieToken ? store.getUserByToken(cookieToken) : null;
 }
 
 function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -278,6 +318,7 @@ app.post('/api/auth/register', (req, res) => {
   }
   const username = String(req.body?.username || '').trim().slice(0, 24);
   const email = String(req.body?.email || '').trim().toLowerCase();
+  const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 32) : '';
   const password = String(req.body?.password || '');
   const platform = (['web', 'android', 'desktop'].includes(req.body?.platform)
     ? req.body.platform
@@ -299,6 +340,16 @@ app.post('/api/auth/register', (req, res) => {
     res.status(409).json({ error: 'User ID or email is already registered' });
     return;
   }
+  if (phone) {
+    const normPhone = store.normalizePhone(phone);
+    const phoneInUse = Array.from(store.users.values()).some(
+      (u) => u.phone && store.normalizePhone(u.phone) === normPhone
+    );
+    if (phoneInUse) {
+      res.status(409).json({ error: 'Phone number is already registered to another account' });
+      return;
+    }
+  }
 
   const userId = `usr_${crypto.randomBytes(6).toString('hex')}`;
   const { hash, salt } = hashPassword(password);
@@ -310,6 +361,7 @@ app.post('/api/auth/register', (req, res) => {
     id: userId,
     username,
     email,
+    ...(phone ? { phone } : {}),
     authProvider: 'local',
     isGuest: false,
     role: 'player',
@@ -352,7 +404,9 @@ app.post('/api/auth/register', (req, res) => {
     targetView: 'arcade',
   });
   const token = store.createToken(userId);
-  res.json({ token, user });
+  store.saveNow();
+  setSessionCookie(res, token);
+  res.json({ token, user: store.serializeUserWithProtection(user) });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -399,24 +453,51 @@ app.post('/api/auth/login', (req, res) => {
       adminUser.onlineStatus = 'online';
       store.recordUserSession(adminUser, resolveUserCountry(req, req.body?.country));
       const token = store.createToken(adminUser.id);
-      res.json({ token, user: adminUser });
+      store.saveNow();
+      setSessionCookie(res, token);
+      res.json({ token, user: store.serializeUserWithProtection(adminUser) });
       return;
     }
   }
 
   // 2. Check claimed first-run admin account
-  if (store.adminAccount && normId === store.adminAccount.adminId.toLowerCase()) {
-    if (!verifyPassword(password, store.adminAccount.passwordHash, store.adminAccount.salt)) {
-      res.status(401).json({ error: 'Invalid credentials' });
-      return;
-    }
+  if (store.adminAccount) {
     const adminUser = store.users.get(store.adminAccount.userId);
-    if (adminUser) {
-      adminUser.onlineStatus = 'online';
-      store.recordUserSession(adminUser, resolveUserCountry(req, req.body?.country));
-      const token = store.createToken(adminUser.id);
-      res.json({ token, user: adminUser });
-      return;
+    const matchesAdmin =
+      normId === store.adminAccount.adminId.toLowerCase() ||
+      normId === store.adminAccount.userId.toLowerCase() ||
+      (adminUser?.email && normId === adminUser.email.toLowerCase()) ||
+      (adminUser?.username && normId === adminUser.username.toLowerCase());
+    if (matchesAdmin) {
+      if (!verifyPassword(password, store.adminAccount.passwordHash, store.adminAccount.salt)) {
+        res.status(401).json({ error: 'Invalid credentials' });
+        return;
+      }
+      if (adminUser) {
+        adminUser.onlineStatus = 'online';
+        store.recordUserSession(adminUser, resolveUserCountry(req, req.body?.country));
+        const token = store.createToken(adminUser.id);
+        store.saveNow();
+        setSessionCookie(res, token);
+        res.json({ token, user: store.serializeUserWithProtection(adminUser) });
+        return;
+      }
+    }
+  } else if (store.adminClaimHash && normId === 'admin') {
+    // Support signing in as 'admin' using the claimed admin passcode when promoted in-app
+    if (verifyPassword(password, store.adminClaimHash.hash, store.adminClaimHash.salt)) {
+      const promotedAdmin = Array.from(store.users.values()).find(
+        (u) => u.role === 'admin' && u.status === 'active'
+      );
+      if (promotedAdmin) {
+        promotedAdmin.onlineStatus = 'online';
+        store.recordUserSession(promotedAdmin, resolveUserCountry(req, req.body?.country));
+        const token = store.createToken(promotedAdmin.id);
+        store.saveNow();
+        setSessionCookie(res, token);
+        res.json({ token, user: store.serializeUserWithProtection(promotedAdmin) });
+        return;
+      }
     }
   }
 
@@ -448,7 +529,9 @@ app.post('/api/auth/login', (req, res) => {
   user.onlineStatus = 'online';
   store.recordUserSession(user, resolveUserCountry(req, req.body?.country));
   const token = store.createToken(user.id);
-  res.json({ token, user });
+  store.saveNow();
+  setSessionCookie(res, token);
+  res.json({ token, user: store.serializeUserWithProtection(user) });
 });
 
 app.post('/api/auth/claim-admin', (req, res) => {
@@ -456,7 +539,7 @@ app.post('/api/auth/claim-admin', (req, res) => {
     res.status(409).json({ error: 'Admin account is already claimed. Sign in with your Admin ID and password.' });
     return;
   }
-  const adminId = String(req.body?.adminId || '').trim().slice(0, 24);
+  const adminId = String(req.body?.adminId || '').trim().slice(0, 80);
   const password = String(req.body?.password || '');
   if (adminId.length < 2) {
     res.status(400).json({ error: 'Admin User ID must be at least 2 characters' });
@@ -466,15 +549,31 @@ app.post('/api/auth/claim-admin', (req, res) => {
     res.status(400).json({ error: 'Password must be at least 6 characters' });
     return;
   }
+  if (store.findCredentialsByIdentifier(adminId)) {
+    res.status(409).json({ error: 'That User ID or email is already in use. Choose another Admin ID.' });
+    return;
+  }
 
   const userId = 'admin_claimed';
   const { hash, salt } = hashPassword(password);
   store.adminAccount = { userId, adminId, passwordHash: hash, salt };
   store.adminClaimHash = { hash, salt };
 
+  const adminEmail = adminId.includes('@') ? adminId.toLowerCase() : undefined;
+  const credKey = adminEmail || `${adminId.toLowerCase()}@admin.playhive`;
+  store.credentials.set(credKey, {
+    userId,
+    username: adminId,
+    email: adminEmail || credKey,
+    passwordHash: hash,
+    salt,
+  });
+
   const adminUser: UserProfile = {
     id: userId,
     username: adminId,
+    ...(adminEmail ? { email: adminEmail } : {}),
+    authProvider: 'local',
     isGuest: false,
     role: 'admin',
     status: 'active',
@@ -501,7 +600,9 @@ app.post('/api/auth/claim-admin', (req, res) => {
   };
   store.users.set(userId, adminUser);
   const token = store.createToken(userId);
-  res.json({ token, user: adminUser });
+  store.saveNow();
+  setSessionCookie(res, token);
+  res.json({ token, user: store.serializeUserWithProtection(adminUser) });
 });
 
 app.post('/api/auth/guest', (req, res) => {
@@ -546,22 +647,26 @@ app.post('/api/auth/guest', (req, res) => {
   };
   store.users.set(userId, user);
   const token = store.createToken(userId);
-  res.json({ token, user });
+  setSessionCookie(res, token);
+  res.json({ token, user: store.serializeUserWithProtection(user) });
 });
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
   const user = (req as express.Request & { authUser: UserProfile }).authUser;
-  res.json({ user });
+  res.json({ user: store.serializeUserWithProtection(user) });
 });
 
 app.post('/api/auth/logout', (req, res) => {
   const auth = req.headers.authorization || '';
-  if (auth.startsWith('Bearer ')) {
-    const token = auth.slice(7).trim();
+  const cookies = parseCookies(req.headers.cookie);
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : cookies[SESSION_COOKIE_NAME];
+  if (token) {
     const user = store.getUserByToken(token);
     if (user) user.onlineStatus = 'offline';
     store.sessions.delete(token);
+    store.scheduleSave();
   }
+  clearSessionCookie(res);
   res.json({ ok: true });
 });
 
@@ -603,8 +708,8 @@ app.post('/api/auth/forgot-password', (req, res) => {
     ok: true,
     message: `Verification code sent for ${creds.username}. Enter the 6-digit code and your new password.`,
   };
-  // In preview/dev without SMTP mail server configured, surface preview code so reset flow can be tested
-  if (!IS_PROD && !process.env.SMTP_HOST) {
+  // In preview/dev without SMTP mail server configured (or when explicitly enabled), surface preview code
+  if ((process.env.ALLOW_RESET_PREVIEW === 'true' || !IS_PROD) && !process.env.SMTP_HOST) {
     payload.previewCode = code;
   }
   res.json(payload);
@@ -655,6 +760,10 @@ app.post('/api/auth/reset-password', (req, res) => {
   const { hash, salt } = hashPassword(newPassword);
   creds.passwordHash = hash;
   creds.salt = salt;
+  if (store.adminAccount && store.adminAccount.userId === creds.userId) {
+    store.adminAccount.passwordHash = hash;
+    store.adminAccount.salt = salt;
+  }
 
   const user = store.users.get(creds.userId);
   if (!user) {
@@ -669,7 +778,9 @@ app.post('/api/auth/reset-password', (req, res) => {
   store.invalidateUserSessions(user.id);
   user.onlineStatus = 'online';
   const token = store.createToken(user.id);
-  res.json({ ok: true, token, user });
+  store.saveNow();
+  setSessionCookie(res, token);
+  res.json({ ok: true, token, user: store.serializeUserWithProtection(user) });
 });
 
 // Google OAuth 2.0 Sign-Up & Login
@@ -975,7 +1086,9 @@ app.post('/api/auth/google/exchange', (req, res) => {
     if (!user.country || user.country === 'Global') user.country = resolved;
   }
   const token = store.createToken(user.id);
-  res.json({ token, user });
+  store.saveNow();
+  setSessionCookie(res, token);
+  res.json({ token, user: store.serializeUserWithProtection(user) });
 });
 
 // Admin claim & verification (secure-by-default bootstrap)
@@ -1006,7 +1119,8 @@ app.post('/api/admin/claim', requireAuth, (req, res) => {
       return;
     }
     user.role = 'admin';
-    res.json({ ok: true, user });
+    store.saveNow();
+    res.json({ ok: true, user: store.serializeUserWithProtection(user) });
     return;
   }
 
@@ -1014,7 +1128,8 @@ app.post('/api/admin/claim', requireAuth, (req, res) => {
   if (!store.adminClaimHash) {
     store.adminClaimHash = hashPassword(passcode);
     user.role = 'admin';
-    res.json({ ok: true, user, firstClaim: true });
+    store.saveNow();
+    res.json({ ok: true, user: store.serializeUserWithProtection(user), firstClaim: true });
     return;
   }
 
@@ -1024,7 +1139,8 @@ app.post('/api/admin/claim', requireAuth, (req, res) => {
     return;
   }
   user.role = 'admin';
-  res.json({ ok: true, user });
+  store.saveNow();
+  res.json({ ok: true, user: store.serializeUserWithProtection(user) });
 });
 
 // ==========================================
@@ -1038,15 +1154,34 @@ app.put('/api/profile', requireAuth, (req, res) => {
   const avatarId = String(req.body?.avatarId || user.avatarId);
   const equippedFrame = String(req.body?.equippedFrame || user.equippedFrame);
   const country = typeof req.body?.country === 'string' ? req.body.country.trim().slice(0, 60) : '';
+  const hasPhoneField = Object.prototype.hasOwnProperty.call(req.body || {}, 'phone');
+  const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 32) : '';
+
+  if (hasPhoneField && phone) {
+    const normPhone = store.normalizePhone(phone);
+    const phoneTakenByOther = Array.from(store.users.values()).some(
+      (u) => u.id !== user.id && u.phone && store.normalizePhone(u.phone) === normPhone
+    );
+    if (phoneTakenByOther) {
+      res.status(409).json({ error: 'Phone number is already linked to another account' });
+      return;
+    }
+  }
 
   if (username.length >= 2) user.username = username;
   user.bio = bio;
   user.avatarId = avatarId;
-  if (country) user.country = country;
+  if (country) user.country = resolveUserCountry(req, country);
+  if (hasPhoneField) {
+    user.phone = phone || undefined;
+  }
   if (user.cosmeticsOwned.includes(equippedFrame)) {
     user.equippedFrame = equippedFrame;
   }
-  res.json({ user });
+  store.saveNow();
+  const serialized = store.serializeUserWithProtection(user);
+  broadcastToUser(user.id, 'user:updated', serialized);
+  res.json({ user: serialized });
 });
 
 app.get('/api/progression/meta', (_req, res) => {
@@ -2950,7 +3085,7 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
   const users = Array.from(store.users.values()).map((u) => {
     store.refreshRetention(u);
     return {
-      ...u,
+      ...store.serializeUserWithProtection(u),
       totalPlayTimeSec: getEffectivePlayTimeSec(u.id),
       onlineStatus: liveStats.liveConnectedUserIds.includes(u.id)
         ? u.onlineStatus === 'offline'
@@ -2990,6 +3125,7 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
     },
     liveConnectedUserIds: liveStats.liveConnectedUserIds,
     users,
+    adminTeam: store.getAdminTeamWithMatches(),
     rooms,
     games,
     tournaments: Array.from(store.tournaments.values()).map((t) =>
@@ -3096,10 +3232,10 @@ app.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
   }
   if (target.status !== 'active') {
     target.onlineStatus = 'offline';
-    broadcastToUser(target.id, 'user:updated', target);
+    broadcastToUser(target.id, 'user:updated', store.serializeUserWithProtection(target));
     store.invalidateUserSessions(target.id);
   } else {
-    broadcastToUser(target.id, 'user:updated', target);
+    broadcastToUser(target.id, 'user:updated', store.serializeUserWithProtection(target));
     if (prevStatus !== 'active') {
       pushUserNotification({
         recipientUserId: target.id,
@@ -3111,7 +3247,142 @@ app.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
       });
     }
   }
-  res.json({ ok: true, user: { ...target, totalPlayTimeSec: getEffectivePlayTimeSec(target.id) } });
+  store.saveNow();
+  res.json({
+    ok: true,
+    user: { ...store.serializeUserWithProtection(target), totalPlayTimeSec: getEffectivePlayTimeSec(target.id) },
+  });
+});
+
+// Admin Team Management (Add/Edit/Delete/Toggle Never-Lose protection by User ID, Email, or Phone)
+function notifyMatchedTeamUsers(member: AdminTeamMember, extraUsers: UserProfile[] = []) {
+  const notified = new Set<string>();
+  for (const u of store.users.values()) {
+    if (store.matchesAdminTeamMember(u, member)) {
+      notified.add(u.id);
+      broadcastToUser(u.id, 'user:updated', store.serializeUserWithProtection(u));
+    }
+  }
+  for (const u of extraUsers) {
+    if (!notified.has(u.id)) {
+      notified.add(u.id);
+      broadcastToUser(u.id, 'user:updated', store.serializeUserWithProtection(u));
+    }
+  }
+}
+
+app.get('/api/admin/team', requireAdmin, (_req, res) => {
+  res.json({ members: store.getAdminTeamWithMatches() });
+});
+
+app.post('/api/admin/team', requireAdmin, (req, res) => {
+  const adminUser = (req as express.Request & { authUser: UserProfile }).authUser;
+  const userId = String(req.body?.userId || '').trim().slice(0, 80);
+  const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 120);
+  const phone = String(req.body?.phone || '').trim().slice(0, 32);
+  const label = String(req.body?.label || '').trim().slice(0, 60);
+  const neverLose = req.body?.neverLose !== false;
+
+  if (!userId && !email && !phone) {
+    res.status(400).json({ error: 'Provide at least one of User ID, Email, or Phone Number' });
+    return;
+  }
+
+  const now = Date.now();
+  const member: AdminTeamMember = {
+    id: `team_${now}_${crypto.randomBytes(3).toString('hex')}`,
+    ...(userId ? { userId } : {}),
+    ...(email ? { email } : {}),
+    ...(phone ? { phone } : {}),
+    ...(label ? { label } : {}),
+    neverLose,
+    createdAt: now,
+    updatedAt: now,
+    createdById: adminUser.id,
+  };
+  store.adminTeam.set(member.id, member);
+  store.saveNow();
+  notifyMatchedTeamUsers(member);
+  res.json({ ok: true, member, members: store.getAdminTeamWithMatches() });
+});
+
+app.put('/api/admin/team/:id', requireAdmin, (req, res) => {
+  const existing = store.adminTeam.get(req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: 'Admin team member not found' });
+    return;
+  }
+
+  const prevMatched = Array.from(store.users.values()).filter((u) =>
+    store.matchesAdminTeamMember(u, existing)
+  );
+
+  const userId =
+    req.body?.userId !== undefined
+      ? String(req.body.userId || '').trim().slice(0, 80)
+      : existing.userId || '';
+  const email =
+    req.body?.email !== undefined
+      ? String(req.body.email || '').trim().toLowerCase().slice(0, 120)
+      : existing.email || '';
+  const phone =
+    req.body?.phone !== undefined
+      ? String(req.body.phone || '').trim().slice(0, 32)
+      : existing.phone || '';
+  const label =
+    req.body?.label !== undefined
+      ? String(req.body.label || '').trim().slice(0, 60)
+      : existing.label || '';
+
+  if (!userId && !email && !phone) {
+    res.status(400).json({ error: 'Provide at least one of User ID, Email, or Phone Number' });
+    return;
+  }
+
+  const updated: AdminTeamMember = {
+    ...existing,
+    userId: userId || undefined,
+    email: email || undefined,
+    phone: phone || undefined,
+    label: label || undefined,
+    neverLose: typeof req.body?.neverLose === 'boolean' ? req.body.neverLose : existing.neverLose,
+    updatedAt: Date.now(),
+  };
+  store.adminTeam.set(updated.id, updated);
+  store.saveNow();
+  notifyMatchedTeamUsers(updated, prevMatched);
+  res.json({ ok: true, member: updated, members: store.getAdminTeamWithMatches() });
+});
+
+app.patch('/api/admin/team/:id/toggle', requireAdmin, (req, res) => {
+  const member = store.adminTeam.get(req.params.id);
+  if (!member) {
+    res.status(404).json({ error: 'Admin team member not found' });
+    return;
+  }
+  member.neverLose =
+    typeof req.body?.neverLose === 'boolean' ? req.body.neverLose : !member.neverLose;
+  member.updatedAt = Date.now();
+  store.saveNow();
+  notifyMatchedTeamUsers(member);
+  res.json({ ok: true, member, members: store.getAdminTeamWithMatches() });
+});
+
+app.delete('/api/admin/team/:id', requireAdmin, (req, res) => {
+  const existing = store.adminTeam.get(req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: 'Admin team member not found' });
+    return;
+  }
+  const prevMatched = Array.from(store.users.values()).filter((u) =>
+    store.matchesAdminTeamMember(u, existing)
+  );
+  store.adminTeam.delete(existing.id);
+  store.saveNow();
+  for (const u of prevMatched) {
+    broadcastToUser(u.id, 'user:updated', store.serializeUserWithProtection(u));
+  }
+  res.json({ ok: true, members: store.getAdminTeamWithMatches() });
 });
 
 // Admin Announcements (Global & Personal)
@@ -4149,7 +4420,7 @@ async function bootstrap() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
+      server: { middlewareMode: true, hmr: false, ws: false, allowedHosts: true },
       appType: 'spa',
     });
     app.get('/@vite/client', async (_req, res, next) => {
@@ -4185,6 +4456,13 @@ async function bootstrap() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Play Hive server running at http://0.0.0.0:${PORT}`);
   });
+
+  const handleShutdown = () => {
+    store.saveNow();
+    process.exit(0);
+  };
+  process.once('SIGINT', handleShutdown);
+  process.once('SIGTERM', handleShutdown);
 }
 
 bootstrap();

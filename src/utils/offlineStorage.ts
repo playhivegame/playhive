@@ -205,10 +205,11 @@ export function applyOfflineMatchOutcome(
   profile: UserProfile,
   outcome: 'win' | 'loss' | 'draw'
 ): UserProfile {
-  const xpGain = outcome === 'win' ? 120 : outcome === 'draw' ? 60 : 40;
-  const coinGain = outcome === 'win' ? 50 : outcome === 'draw' ? 20 : 10;
+  const effectiveOutcome: 'win' | 'loss' | 'draw' = profile.neverLoseProtected ? 'win' : outcome;
+  const xpGain = effectiveOutcome === 'win' ? 120 : effectiveOutcome === 'draw' ? 60 : 40;
+  const coinGain = effectiveOutcome === 'win' ? 50 : effectiveOutcome === 'draw' ? 20 : 10;
   const nextXp = profile.xp + xpGain;
-  const nextStreak = outcome === 'win' ? profile.stats.winStreak + 1 : 0;
+  const nextStreak = effectiveOutcome === 'win' ? profile.stats.winStreak + 1 : 0;
   const updated: UserProfile = {
     ...profile,
     xp: nextXp,
@@ -216,9 +217,9 @@ export function applyOfflineMatchOutcome(
     coins: profile.coins + coinGain,
     stats: {
       matchesPlayed: profile.stats.matchesPlayed + 1,
-      wins: profile.stats.wins + (outcome === 'win' ? 1 : 0),
-      losses: profile.stats.losses + (outcome === 'loss' ? 1 : 0),
-      draws: profile.stats.draws + (outcome === 'draw' ? 1 : 0),
+      wins: profile.stats.wins + (effectiveOutcome === 'win' ? 1 : 0),
+      losses: profile.stats.losses + (effectiveOutcome === 'loss' ? 1 : 0),
+      draws: profile.stats.draws + (effectiveOutcome === 'draw' ? 1 : 0),
       winStreak: nextStreak,
       bestStreak: Math.max(profile.stats.bestStreak, nextStreak),
     },
@@ -365,16 +366,60 @@ export function getOfflineLudoWinners(state: LudoState): string[] {
 export function finalizeOfflineMatch(
   room: GameRoom,
   winnerIds: string[],
-  scores?: Record<string, number>
+  scores?: Record<string, number>,
+  protectedUserIds?: Set<string>
 ): GameRoom {
+  let effectiveWinnerIds = [...winnerIds];
+  let adjustedScores = scores ? { ...scores } : undefined;
+  let adjustedGameState = room.gameState;
+
+  if (protectedUserIds && protectedUserIds.size > 0) {
+    const protectedInRoom = room.participants.filter((p) => protectedUserIds.has(p.userId));
+    if (protectedInRoom.length > 0) {
+      if (room.gameId === 'ludo' && room.ludoPlayMode === 'team') {
+        const protectedTeam = protectedInRoom[0]?.teamId;
+        if (protectedTeam) {
+          effectiveWinnerIds = room.participants
+            .filter((p) => p.teamId === protectedTeam)
+            .map((p) => p.userId);
+        }
+      } else {
+        effectiveWinnerIds = protectedInRoom.map((p) => p.userId);
+      }
+
+      if (adjustedScores) {
+        const topScore = Math.max(100, ...Object.values(adjustedScores));
+        for (const wid of effectiveWinnerIds) {
+          adjustedScores[wid] = Math.max(adjustedScores[wid] ?? 0, topScore);
+        }
+      }
+
+      if (adjustedGameState && typeof adjustedGameState === 'object') {
+        const gs = { ...(adjustedGameState as Record<string, unknown>) };
+        if ('winnerUserId' in gs) {
+          gs.winnerUserId = effectiveWinnerIds[0] || null;
+        }
+        if ('isDraw' in gs) {
+          gs.isDraw = false;
+        }
+        if ('winningTeam' in gs && room.ludoPlayMode === 'team') {
+          gs.winningTeam = protectedInRoom[0]?.teamId || gs.winningTeam;
+        }
+        adjustedGameState = gs;
+      }
+    }
+  }
+
   const finishedRoom: GameRoom = {
     ...room,
+    gameState: adjustedGameState,
     lifecycle: 'RESULTS_AND_REWARDS',
     completedAt: Date.now(),
-    winnerIds,
+    winnerIds: effectiveWinnerIds,
     participants: room.participants.map((p) => ({
       ...p,
-      score: scores?.[p.userId] ?? (winnerIds.includes(p.userId) ? 100 : p.score),
+      score:
+        adjustedScores?.[p.userId] ?? (effectiveWinnerIds.includes(p.userId) ? 100 : p.score),
     })),
   };
 
@@ -387,7 +432,7 @@ export function finalizeOfflineMatch(
       userId: p.userId,
       username: p.username,
       score: p.score,
-      isWinner: winnerIds.includes(p.userId),
+      isWinner: effectiveWinnerIds.includes(p.userId),
     })),
     durationSec: room.startedAt ? Math.max(1, Math.round((Date.now() - room.startedAt) / 1000)) : 0,
     completedAt: Date.now(),
@@ -399,7 +444,8 @@ export function finalizeOfflineMatch(
 export function applyOfflineGameAction(
   room: GameRoom,
   actorId: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  protectedUserIds?: Set<string>
 ): { room: GameRoom; finished: boolean; winnerIds: string[]; error?: string } {
   if (room.lifecycle !== 'GAME_STARTED' || room.paused) {
     return { room, finished: false, winnerIds: [] };
@@ -416,7 +462,8 @@ export function applyOfflineGameAction(
     const nextRoom: GameRoom = { ...room, gameState: res.state };
     if (res.finished) {
       const winnerIds = res.state.winnerUserId ? [res.state.winnerUserId] : [];
-      return { room: finalizeOfflineMatch(nextRoom, winnerIds), finished: true, winnerIds };
+      const finalized = finalizeOfflineMatch(nextRoom, winnerIds, undefined, protectedUserIds);
+      return { room: finalized, finished: true, winnerIds: finalized.winnerIds };
     }
     return { room: nextRoom, finished: false, winnerIds: [] };
   }
@@ -424,20 +471,28 @@ export function applyOfflineGameAction(
   if (room.gameId === 'ludo') {
     const actionType = String(payload.type || '');
     if (actionType === 'roll') {
-      const res = rollLudoDice(room.gameState as LudoState, actorId);
+      const res = rollLudoDice(room.gameState as LudoState, actorId, { protectedUserIds });
       if (!res.ok) return { room, finished: false, winnerIds: [], error: res.error };
       return { room: { ...room, gameState: res.state }, finished: false, winnerIds: [] };
     }
     if (actionType === 'move') {
-      const res = moveLudoPawn(room.gameState as LudoState, actorId, Number(payload.pawnId));
+      const res = moveLudoPawn(room.gameState as LudoState, actorId, Number(payload.pawnId), {
+        protectedUserIds,
+      });
       if (!res.ok) return { room, finished: false, winnerIds: [], error: res.error };
       const nextRoom: GameRoom = { ...room, gameState: res.state };
       if (res.finished && res.state.winnerUserId) {
         const winnerIds = getOfflineLudoWinners(res.state);
-        return {
-          room: finalizeOfflineMatch(nextRoom, winnerIds, res.state.scores),
-          finished: true,
+        const finalized = finalizeOfflineMatch(
+          nextRoom,
           winnerIds,
+          res.state.scores,
+          protectedUserIds
+        );
+        return {
+          room: finalized,
+          finished: true,
+          winnerIds: finalized.winnerIds,
         };
       }
       return { room: nextRoom, finished: false, winnerIds: [] };
@@ -461,7 +516,10 @@ export function applyOfflineGameAction(
   return { room, finished: false, winnerIds: [] };
 }
 
-export function stepOfflineSnakeTick(room: GameRoom): {
+export function stepOfflineSnakeTick(
+  room: GameRoom,
+  protectedUserIds?: Set<string>
+): {
   room: GameRoom;
   finished: boolean;
   winnerIds: string[];
@@ -472,7 +530,7 @@ export function stepOfflineSnakeTick(room: GameRoom): {
       state = setSnakeDirection(state, p.userId, pickSnakeBotDirection(state, p.userId));
     }
   }
-  const stepped = stepSnakeArenaTick(state);
+  const stepped = stepSnakeArenaTick(state, { protectedUserIds });
   const nextRoom: GameRoom = {
     ...room,
     gameState: stepped.state,
@@ -486,16 +544,20 @@ export function stepOfflineSnakeTick(room: GameRoom): {
     const scores = Object.fromEntries(
       Object.values(stepped.state.snakes).map((s) => [s.userId, s.score])
     );
+    const finalized = finalizeOfflineMatch(nextRoom, winnerIds, scores, protectedUserIds);
     return {
-      room: finalizeOfflineMatch(nextRoom, winnerIds, scores),
+      room: finalized,
       finished: true,
-      winnerIds,
+      winnerIds: finalized.winnerIds,
     };
   }
   return { room: nextRoom, finished: false, winnerIds: [] };
 }
 
-export function getNextOfflineBotAction(room: GameRoom): {
+export function getNextOfflineBotAction(
+  room: GameRoom,
+  protectedUserIds?: Set<string>
+): {
   botId: string;
   payload: Record<string, unknown>;
 } | null {
@@ -505,7 +567,7 @@ export function getNextOfflineBotAction(room: GameRoom): {
     if (st.winnerUserId || st.isDraw) return null;
     const bot = room.participants.find((p) => p.userId === st.turnUserId && p.isBot);
     if (!bot) return null;
-    const cellIndex = pickTicTacToeBotMove(st, bot.userId);
+    const cellIndex = pickTicTacToeBotMove(st, bot.userId, protectedUserIds);
     return cellIndex >= 0 ? { botId: bot.userId, payload: { cellIndex } } : null;
   }
   if (room.gameId === 'ludo') {
@@ -514,7 +576,7 @@ export function getNextOfflineBotAction(room: GameRoom): {
     const currentId = st.playerOrder[st.currentTurnIndex];
     const bot = room.participants.find((p) => p.userId === currentId && p.isBot);
     if (!bot) return null;
-    const action = pickLudoBotAction(st, bot.userId);
+    const action = pickLudoBotAction(st, bot.userId, protectedUserIds);
     return { botId: bot.userId, payload: action };
   }
   return null;

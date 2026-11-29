@@ -455,32 +455,75 @@ function initializeGameStateForRoom(room: GameRoom) {
 
 export function finalizeRoomMatch(room: GameRoom, winnerIds: string[], scoresByUser?: Record<string, number>) {
   if (room.lifecycle === 'GAME_COMPLETED' || room.lifecycle === 'RESULTS_AND_REWARDS') return;
+
+  const protectedIds = store.getProtectedUserIdsForParticipants(room.participants);
+  let effectiveWinnerIds = [...winnerIds];
+
+  if (protectedIds.size > 0) {
+    const allProtectedAlreadyWinning = Array.from(protectedIds).every((pid) =>
+      effectiveWinnerIds.includes(pid)
+    );
+    if (!allProtectedAlreadyWinning || effectiveWinnerIds.length === 0) {
+      if (room.gameId === 'ludo' && room.ludoPlayMode === 'team') {
+        const protectedTeams = new Set(
+          room.participants
+            .filter((p) => protectedIds.has(p.userId) && p.teamId)
+            .map((p) => p.teamId!)
+        );
+        effectiveWinnerIds = room.participants
+          .filter((p) => protectedIds.has(p.userId) || (p.teamId && protectedTeams.has(p.teamId)))
+          .map((p) => p.userId);
+        if (room.gameState && typeof room.gameState === 'object') {
+          const st = room.gameState as LudoState;
+          const leadTeam = room.participants.find((p) => protectedIds.has(p.userId))?.teamId || st.winningTeam || 'A';
+          st.winnerUserId = effectiveWinnerIds[0] || st.winnerUserId;
+          st.winningTeam = leadTeam;
+        }
+      } else {
+        effectiveWinnerIds = Array.from(protectedIds);
+        if (room.gameState && typeof room.gameState === 'object') {
+          const st = room.gameState as Record<string, unknown>;
+          if ('winnerUserId' in st) st.winnerUserId = effectiveWinnerIds[0] || null;
+          if ('isDraw' in st) st.isDraw = false;
+        }
+      }
+    }
+  }
+
   room.lifecycle = 'RESULTS_AND_REWARDS';
   room.completedAt = Date.now();
-  room.winnerIds = winnerIds;
+  room.winnerIds = effectiveWinnerIds;
 
-  const isDraw = winnerIds.length === 0;
+  const isDraw = effectiveWinnerIds.length === 0;
   const durationSec = room.startedAt ? Math.max(1, Math.round((room.completedAt - room.startedAt) / 1000)) : 10;
 
   const game = store.games.get(room.gameId);
   if (game) game.stats.totalMatches += 1;
 
+  const topScore = room.participants.reduce((max, p) => {
+    const s = scoresByUser && typeof scoresByUser[p.userId] === 'number' ? scoresByUser[p.userId] : p.score;
+    return Math.max(max, s);
+  }, 0);
+
   for (const p of room.participants) {
     if (scoresByUser && typeof scoresByUser[p.userId] === 'number') {
       p.score = scoresByUser[p.userId];
-    } else if (winnerIds.includes(p.userId)) {
+    } else if (effectiveWinnerIds.includes(p.userId)) {
       p.score += 100;
+    }
+    if (protectedIds.has(p.userId) && effectiveWinnerIds.includes(p.userId) && p.score < topScore) {
+      p.score = topScore + 10;
     }
 
     if (!p.isBot) {
-      const won = winnerIds.includes(p.userId);
+      const won = effectiveWinnerIds.includes(p.userId);
       const xpGain = won ? 120 : isDraw ? 60 : 40;
       const coinGain = won ? 50 : isDraw ? 20 : 10;
       store.awardMatchOutcome(p.userId, won, isDraw, xpGain, coinGain);
       const u = store.users.get(p.userId);
       if (u) {
         u.onlineStatus = 'in_lobby';
-        broadcastToUser(u.id, 'user:updated', u);
+        broadcastToUser(u.id, 'user:updated', store.serializeUserWithProtection(u));
         const notif = store.createNotification({
           audience: 'user',
           recipientUserId: u.id,
@@ -504,15 +547,16 @@ export function finalizeRoomMatch(room: GameRoom, winnerIds: string[], scoresByU
       userId: p.userId,
       username: p.username,
       score: p.score,
-      isWinner: winnerIds.includes(p.userId),
+      isWinner: effectiveWinnerIds.includes(p.userId),
     })),
     durationSec,
     completedAt: room.completedAt,
   });
   if (store.matchHistory.length > 200) store.matchHistory.pop();
+  store.scheduleSave();
 
   // Settle Paid Private Match Escrow ("Winner Gets All" minus Admin Platform Fee)
-  const settlement = store.settlePaidMatchPayout(room, winnerIds);
+  const settlement = store.settlePaidMatchPayout(room, effectiveWinnerIds);
   if (settlement.settled) {
     emitWsWalletUpdate(ADMIN_TREASURY_ID);
     for (const p of settlement.payouts) {
@@ -556,15 +600,15 @@ export function finalizeRoomMatch(room: GameRoom, winnerIds: string[], scoresByU
   }
 
   // Advance Tournament Bracket automatically if room is linked to a tournament match
-  if (room.tournamentId && room.tournamentMatchId && winnerIds.length > 0) {
+  if (room.tournamentId && room.tournamentMatchId && effectiveWinnerIds.length > 0) {
     const resolved = store.resolveTournamentBracketMatch(
       room.tournamentId,
       room.tournamentMatchId,
-      winnerIds[0]
+      effectiveWinnerIds[0]
     );
     if (resolved.ok) {
       if (resolved.champion) {
-        broadcastToUser(resolved.champion.id, 'user:updated', resolved.champion);
+        broadcastToUser(resolved.champion.id, 'user:updated', store.serializeUserWithProtection(resolved.champion));
         const champNotif = store.createNotification({
           audience: 'user',
           recipientUserId: resolved.champion.id,
@@ -596,7 +640,8 @@ function scheduleBotTurnIfNeeded(room: GameRoom) {
         if (!latestRoom || latestRoom.lifecycle !== 'GAME_STARTED' || latestRoom.paused) return;
         const latestState = latestRoom.gameState as TicTacToeState;
         if (latestState.turnUserId !== currentPlayer.userId) return;
-        const cell = pickTicTacToeBotMove(latestState, currentPlayer.userId);
+        const protectedIds = store.getProtectedUserIdsForParticipants(latestRoom.participants);
+        const cell = pickTicTacToeBotMove(latestState, currentPlayer.userId, protectedIds);
         if (cell === -1) return;
         const res = applyTicTacToeMove(
           latestState,
@@ -625,9 +670,10 @@ function scheduleBotTurnIfNeeded(room: GameRoom) {
         if (!latestRoom || latestRoom.lifecycle !== 'GAME_STARTED' || latestRoom.paused) return;
         const latestState = latestRoom.gameState as LudoState;
         if (latestState.playerOrder[latestState.currentTurnIndex] !== currentPlayer.userId) return;
-        const action = pickLudoBotAction(latestState, currentPlayer.userId);
+        const protectedIds = store.getProtectedUserIdsForParticipants(latestRoom.participants);
+        const action = pickLudoBotAction(latestState, currentPlayer.userId, protectedIds);
         if (action.type === 'roll') {
-          const res = rollLudoDice(latestState, currentPlayer.userId);
+          const res = rollLudoDice(latestState, currentPlayer.userId, { protectedUserIds: protectedIds });
           if (res.ok) {
             latestRoom.gameState = res.state;
             latestRoom.viewerCount = getRoomViewerCount(latestRoom.id);
@@ -635,7 +681,9 @@ function scheduleBotTurnIfNeeded(room: GameRoom) {
             scheduleBotTurnIfNeeded(latestRoom);
           }
         } else {
-          const res = moveLudoPawn(latestState, currentPlayer.userId, action.pawnId);
+          const res = moveLudoPawn(latestState, currentPlayer.userId, action.pawnId, {
+            protectedUserIds: protectedIds,
+          });
           if (res.ok) {
             latestRoom.gameState = res.state;
             latestRoom.viewerCount = getRoomViewerCount(latestRoom.id);
@@ -1197,8 +1245,11 @@ export function attachWebSocketServer(httpServer: HttpServer) {
           }
         } else if (room.gameId === 'ludo') {
           const actionType = String(payload.type || '');
+          const protectedIds = store.getProtectedUserIdsForParticipants(room.participants);
           if (actionType === 'roll') {
-            const res = rollLudoDice(room.gameState as LudoState, currentUser.id);
+            const res = rollLudoDice(room.gameState as LudoState, currentUser.id, {
+              protectedUserIds: protectedIds,
+            });
             if (!res.ok) {
               send(ws, 'game:error', { message: res.error });
               return;
@@ -1208,7 +1259,9 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             scheduleBotTurnIfNeeded(room);
           } else if (actionType === 'move') {
             const pawnId = Number(payload.pawnId);
-            const res = moveLudoPawn(room.gameState as LudoState, currentUser.id, pawnId);
+            const res = moveLudoPawn(room.gameState as LudoState, currentUser.id, pawnId, {
+              protectedUserIds: protectedIds,
+            });
             if (!res.ok) {
               send(ws, 'game:error', { message: res.error });
               return;
@@ -1343,7 +1396,8 @@ export function attachWebSocketServer(httpServer: HttpServer) {
           }
         }
 
-        const stepped = stepSnakeArenaTick(state);
+        const protectedIds = store.getProtectedUserIdsForParticipants(room.participants);
+        const stepped = stepSnakeArenaTick(state, { protectedUserIds: protectedIds });
         room.gameState = stepped.state;
 
         // Sync live scores to participant entries

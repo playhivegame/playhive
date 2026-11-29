@@ -103,6 +103,7 @@ export const RoomWorkspace: React.FC<Props> = ({
     Math.max(0, Math.floor((room.expiresAt - Date.now()) / 1000))
   );
 
+  const isOfflineRoom = room.id.startsWith('offline_room_');
   const isPaidRoom = Boolean(room.entryFeeUsdt && room.entryFeeUsdt > 0);
   const isHostOrAdmin = Boolean(
     currentUser && (room.hostId === currentUser.id || currentUser.role === 'admin')
@@ -437,13 +438,15 @@ export const RoomWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Main Split: Arena / Lobby + Roster & Chat */}
+      {/* Main Split: Arena / Lobby + Roster & Chat (Offline active game centered on device) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left 8 cols: Lobby or Active 2D Game (Targeted Section for Ludo Maximize) */}
+        {/* Left 8 cols (or Centered 12 cols in Offline Mode): Lobby or Active 2D Game */}
         <div
           className={
             isLudoMaximized && room.gameId === 'ludo' && room.lifecycle === 'GAME_STARTED'
-              ? 'fixed inset-0 z-50 w-screen h-[100dvh] overflow-y-auto bg-white dark:bg-[#0D1A38] p-3 sm:p-6 flex flex-col justify-between'
+              ? 'fixed inset-0 z-50 w-screen h-[100dvh] overflow-y-auto bg-white dark:bg-[#0D1A38] p-3 sm:p-6 flex flex-col items-center justify-center'
+              : isOfflineRoom && room.lifecycle === 'GAME_STARTED'
+              ? 'lg:col-span-12 w-full max-w-2xl mx-auto rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-3 sm:p-6 flex flex-col items-center justify-center'
               : 'lg:col-span-8 rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-4 sm:p-6'
           }
         >
@@ -919,7 +922,8 @@ export const RoomWorkspace: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Right 4 cols: Roster + Live Visitor Comments & Player Replies + Room Chat */}
+        {/* Right 4 cols: Roster + Live Visitor Comments & Player Replies + Room Chat (Hidden during active offline gameplay so board stays centered) */}
+        {!(isOfflineRoom && room.lifecycle === 'GAME_STARTED') && (
         <div className="lg:col-span-4 space-y-5">
           <div className="rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -1115,6 +1119,7 @@ export const RoomWorkspace: React.FC<Props> = ({
             </div>
           )}
         </div>
+        )}
       </div>
     </div>
   );

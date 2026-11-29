@@ -60,6 +60,8 @@ export interface UserProfile {
   id: string;
   username: string;
   email?: string;
+  phone?: string;
+  neverLoseProtected?: boolean;
   authProvider?: 'local' | 'google';
   googleId?: string;
   isGuest: boolean;
@@ -136,6 +138,29 @@ export interface AdminAnnouncement {
   createdAt: number;
   createdById: string;
   createdByName: string;
+}
+
+export interface AdminTeamMember {
+  id: string;
+  userId?: string;
+  email?: string;
+  phone?: string;
+  label?: string;
+  neverLose: boolean;
+  createdAt: number;
+  updatedAt: number;
+  createdById?: string;
+}
+
+export interface AdminTeamMemberView extends AdminTeamMember {
+  matchedUser?: {
+    id: string;
+    username: string;
+    email?: string;
+    phone?: string;
+    avatarId: string;
+    status: AccountStatus;
+  } | null;
 }
 
 export interface GameDefinition {
@@ -520,6 +545,11 @@ export interface UsdtTransferRecord {
   createdAt: number;
   reviewedBy?: string;
   reviewedAt?: number;
+  onChainVerified?: boolean;
+  confirmations?: number;
+  blockNumber?: number;
+  explorerUrl?: string;
+  verificationMessage?: string;
 }
 
 export interface PaymentSettings {
@@ -575,6 +605,11 @@ export interface PaymentTransaction {
   reviewedAt?: number;
   status: 'pending' | 'completed' | 'rejected' | 'refunded';
   createdAt: number;
+  onChainVerified?: boolean;
+  confirmations?: number;
+  blockNumber?: number;
+  explorerUrl?: string;
+  verificationMessage?: string;
 }
 
 export interface LeaderboardEntry {

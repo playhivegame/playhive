@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -19,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   Swords,
   Trash2,
@@ -54,7 +55,10 @@ import type {
   UserNotificationItem,
   UserProfile,
 } from './types/platform';
-import { AdminDashboard, type AdminTab } from './components/AdminDashboard';
+import type { AdminTab } from './components/AdminDashboard';
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
 import { AvatarBadge } from './components/AvatarBadge';
 import { OfflineIndicator, PWAInstallBar } from './components/PWAInstallBar';
 import { RoomWorkspace } from './components/RoomWorkspace';
@@ -63,7 +67,11 @@ import {
   SocialView,
   TournamentsAndLeaderboardsView,
 } from './components/SocialAndTournaments';
-import { reportConnectivityState, useOnlineStatus } from './hooks/usePWAInstall';
+import {
+  checkDeviceConnectivity,
+  reportConnectivityState,
+  useOnlineStatus,
+} from './hooks/usePWAInstall';
 import {
   applyOfflineGameAction,
   applyOfflineMatchOutcome,
@@ -79,6 +87,7 @@ import {
   startOfflineMatch,
   stepOfflineSnakeTick,
 } from './utils/offlineStorage';
+import { WORLD_COUNTRIES } from './utils/countries';
 
 type ViewTab = 'arcade' | 'rooms' | 'tournaments' | 'social' | 'profile' | 'admin';
 
@@ -112,14 +121,36 @@ export default function App() {
   const [darkMode, setDarkMode] = useState(true);
   const [view, setView] = useState<ViewTab>('arcade');
 
-  // Auth held strictly in React memory (secure session boundary)
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setTokenState] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage.getItem('playhive_auth_token');
+    } catch {
+      return null;
+    }
+  });
+  const setToken = useCallback((nextToken: string | null) => {
+    setTokenState(nextToken);
+    if (typeof window !== 'undefined') {
+      try {
+        if (nextToken) {
+          window.localStorage.setItem('playhive_auth_token', nextToken);
+        } else {
+          window.localStorage.removeItem('playhive_auth_token');
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+  }, []);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'guest' | 'forgot'>('login');
   const [authIdentifier, setAuthIdentifier] = useState('');
   const [authUsername, setAuthUsername] = useState('');
   const [authEmail, setAuthEmail] = useState('');
+  const [authPhone, setAuthPhone] = useState('');
+  const [authCountry, setAuthCountry] = useState(() => detectCountryHint() || '');
   const [authPassword, setAuthPassword] = useState('');
   const [showAuthPassword, setShowAuthPassword] = useState(false);
   const [forgotStep, setForgotStep] = useState<'request' | 'reset'>('request');
@@ -213,6 +244,15 @@ export default function App() {
   const [mmBusy, setMmBusy] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [offlinePlayPrompt, setOfflinePlayPrompt] = useState<{
+    game: GameDefinition;
+    mode: 'create' | 'quick';
+    reason: 'offline' | 'server_unreachable';
+    ludoPlayMode?: LudoPlayMode;
+    maxPlayers?: number;
+    hasPresetOptions?: boolean;
+  } | null>(null);
+  const [offlinePromptChecking, setOfflinePromptChecking] = useState(false);
 
   // Notification Center State (Scoped separately for Player vs Admin)
   const [userNotifications, setUserNotifications] = useState<UserNotificationItem[]>([]);
@@ -243,6 +283,7 @@ export default function App() {
   const activeOrWatchedIdRef = useRef<string | null>(null);
   const activeRoomIdRef = useRef<string | null>(null);
   const userIdRef = useRef<string | null>(null);
+  const userNeverLoseRef = useRef<boolean>(false);
 
   useEffect(() => {
     activeOrWatchedIdRef.current = activeRoom?.id || watchingRoom?.id || null;
@@ -251,7 +292,8 @@ export default function App() {
 
   useEffect(() => {
     userIdRef.current = user?.id || null;
-  }, [user?.id]);
+    userNeverLoseRef.current = Boolean(user?.neverLoseProtected);
+  }, [user?.id, user?.neverLoseProtected]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -343,6 +385,25 @@ export default function App() {
   useEffect(() => {
     if (isOnline) {
       fetchPublicData();
+      // Restore active authenticated session (keeps admin & players signed in across refreshes / PWA launch)
+      if (token && !user) {
+        fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } })
+          .then(async (res) => {
+            if (!res.ok) {
+              setToken(null);
+              return;
+            }
+            const json = await res.json();
+            if (json?.user) {
+              setUser(json.user);
+              setNotifTab(json.user.role === 'admin' ? 'admin' : 'user');
+              fetchNotifications(token);
+              fetchMyPayments(token);
+              fetchMyWallet(token);
+            }
+          })
+          .catch(() => {});
+      }
       // If returning online and still holding a temporary offline guest profile outside an offline match, switch cleanly to online mode
       if (
         user?.id.startsWith('offline_player_') &&
@@ -475,8 +536,9 @@ export default function App() {
       if (!uid) return;
       const isParticipant = finishedRoom.participants.some((p) => p.userId === uid);
       if (!isParticipant) return;
-      const outcome: 'win' | 'loss' | 'draw' =
+      const rawOutcome: 'win' | 'loss' | 'draw' =
         winnerIds.length === 0 ? 'draw' : winnerIds.includes(uid) ? 'win' : 'loss';
+      const outcome: 'win' | 'loss' | 'draw' = userNeverLoseRef.current ? 'win' : rawOutcome;
       setUser((prev) => {
         const base = prev || getOrCreateOfflineProfile(detectPlatform());
         return applyOfflineMatchOutcome(base, outcome);
@@ -562,7 +624,11 @@ export default function App() {
           return;
         }
         if (event === 'game:action') {
-          const res = applyOfflineGameAction(activeRoom, actorId, payload);
+          const protectedIds =
+            userNeverLoseRef.current && userIdRef.current
+              ? new Set([userIdRef.current])
+              : undefined;
+          const res = applyOfflineGameAction(activeRoom, actorId, payload, protectedIds);
           if (res.error) {
             showToast(res.error);
             return;
@@ -591,7 +657,11 @@ export default function App() {
     if (activeRoom.lifecycle !== 'GAME_STARTED' || activeRoom.paused) return;
     if (activeRoom.gameId !== 'tictactoe' && activeRoom.gameId !== 'ludo') return;
 
-    const nextBot = getNextOfflineBotAction(activeRoom);
+    const protectedIds =
+      userNeverLoseRef.current && userIdRef.current
+        ? new Set([userIdRef.current])
+        : undefined;
+    const nextBot = getNextOfflineBotAction(activeRoom, protectedIds);
     if (!nextBot) return;
 
     const delay =
@@ -601,7 +671,11 @@ export default function App() {
         if (!cur || !isOfflineRoomId(cur.id) || cur.lifecycle !== 'GAME_STARTED' || cur.paused) {
           return cur;
         }
-        const res = applyOfflineGameAction(cur, nextBot.botId, nextBot.payload);
+        const curProtectedIds =
+          userNeverLoseRef.current && userIdRef.current
+            ? new Set([userIdRef.current])
+            : undefined;
+        const res = applyOfflineGameAction(cur, nextBot.botId, nextBot.payload, curProtectedIds);
         saveOfflineRoomState(res.room, roomChat);
         if (res.finished) {
           finalizeOfflineUserRewards(res.room, res.winnerIds);
@@ -625,7 +699,11 @@ export default function App() {
         if (!cur || cur.gameId !== 'snake-arena' || cur.lifecycle !== 'GAME_STARTED' || cur.paused) {
           return cur;
         }
-        const stepped = stepOfflineSnakeTick(cur);
+        const curProtectedIds =
+          userNeverLoseRef.current && userIdRef.current
+            ? new Set([userIdRef.current])
+            : undefined;
+        const stepped = stepOfflineSnakeTick(cur, curProtectedIds);
         saveOfflineRoomState(stepped.room, roomChat);
         if (stepped.finished) {
           finalizeOfflineUserRewards(stepped.room, stepped.winnerIds);
@@ -971,7 +1049,11 @@ export default function App() {
       const res = await fetch('/api/auth/claim-admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ adminId: authIdentifier, password: authPassword, country: detectCountryHint() }),
+        body: JSON.stringify({
+          adminId: authIdentifier.trim(),
+          password: authPassword,
+          country: detectCountryHint(),
+        }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -1003,10 +1085,17 @@ export default function App() {
     const country = detectCountryHint();
     const body =
       authMode === 'login'
-        ? { identifier: authIdentifier, password: authPassword, country }
+        ? { identifier: authIdentifier.trim(), password: authPassword, country }
         : authMode === 'register'
-        ? { username: authUsername, email: authEmail, password: authPassword, platform, country }
-        : { username: authUsername, platform, country };
+        ? {
+            username: authUsername.trim(),
+            email: authEmail.trim(),
+            ...(authPhone.trim() ? { phone: authPhone.trim() } : {}),
+            password: authPassword,
+            platform,
+            country: authCountry.trim() || country,
+          }
+        : { username: authUsername.trim(), platform, country };
 
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -1026,6 +1115,7 @@ export default function App() {
     fetchMyWallet(json.token);
     setAuthModalOpen(false);
     setAuthPassword('');
+    setAuthPhone('');
     if (json.user?.role === 'admin') {
       setView('admin');
       showToast(`Signed in as Administrator (${json.user.username})`);
@@ -1036,23 +1126,28 @@ export default function App() {
   };
 
   const quickGuestSignIn = async (): Promise<string | null> => {
-    const res = await fetch('/api/auth/guest', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ platform: detectPlatform(), country: detectCountryHint() }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      showToast(json.error || 'Guest login unavailable');
+    try {
+      const res = await fetch('/api/auth/guest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: detectPlatform(), country: detectCountryHint() }),
+      });
+      const raw = await res.text();
+      const json = raw ? (JSON.parse(raw) as { token?: string; user?: UserProfile; error?: string }) : {};
+      if (!res.ok || !json.token || !json.user) {
+        showToast(json.error || 'Guest login unavailable');
+        return null;
+      }
+      setToken(json.token);
+      setUser(json.user);
+      setNotifTab('user');
+      fetchNotifications(json.token);
+      fetchMyPayments(json.token);
+      fetchMyWallet(json.token);
+      return json.token;
+    } catch {
       return null;
     }
-    setToken(json.token);
-    setUser(json.user);
-    setNotifTab('user');
-    fetchNotifications(json.token);
-    fetchMyPayments(json.token);
-    fetchMyWallet(json.token);
-    return json.token;
   };
 
   const handleLogout = async () => {
@@ -1130,10 +1225,18 @@ export default function App() {
     showToast(`Playing ${game.title} offline vs Hive Bots!`);
   };
 
-  // Room Actions (PWA automatically routes Offline vs Online based on device connectivity)
+  // Room Actions (Online plays as Guest or Member; if offline, ask user before launching Offline vs Hive Bots)
   const openCreateRoom = (game: GameDefinition) => {
-    if (!isOnline && game.sourceType === 'external') {
-      showToast('External web games require an internet connection.');
+    if (!isOnline) {
+      if (game.sourceType === 'external') {
+        showToast('External web games require an internet connection.');
+        return;
+      }
+      setOfflinePlayPrompt({
+        game,
+        mode: 'create',
+        reason: 'offline',
+      });
       return;
     }
     setCreateModalGame(game);
@@ -1186,7 +1289,23 @@ export default function App() {
       let activeToken = token;
       if (!activeToken) {
         activeToken = await quickGuestSignIn();
-        if (!activeToken) return;
+        if (!activeToken) {
+          const onlineNow = await checkDeviceConnectivity();
+          if (!onlineNow) reportConnectivityState(false);
+          if (createModalGame.sourceType === 'builtin') {
+            const gameRef = createModalGame;
+            setCreateModalGame(null);
+            setOfflinePlayPrompt({
+              game: gameRef,
+              mode: 'create',
+              reason: onlineNow ? 'server_unreachable' : 'offline',
+              ludoPlayMode: gameRef.id === 'ludo' ? createLudoPlayMode : undefined,
+              maxPlayers: createMaxPlayers,
+              hasPresetOptions: true,
+            });
+          }
+          return;
+        }
       }
 
       const res = await fetch('/api/rooms', {
@@ -1205,8 +1324,27 @@ export default function App() {
           walletPassword: parsedEntryFee > 0 ? createWalletPassword : undefined,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) {
+      const raw = await res.text();
+      let json: { room?: GameRoom; error?: string } = {};
+      try {
+        json = raw ? (JSON.parse(raw) as { room?: GameRoom; error?: string }) : {};
+      } catch {
+        json = {};
+      }
+      if (!res.ok || !json.room) {
+        if (!json.error && res.status >= 404 && createModalGame.sourceType === 'builtin') {
+          const gameRef = createModalGame;
+          setCreateModalGame(null);
+          setOfflinePlayPrompt({
+            game: gameRef,
+            mode: 'create',
+            reason: 'server_unreachable',
+            ludoPlayMode: gameRef.id === 'ludo' ? createLudoPlayMode : undefined,
+            maxPlayers: createMaxPlayers,
+            hasPresetOptions: true,
+          });
+          return;
+        }
         showToast(json.error || 'Failed to create room');
         return;
       }
@@ -1225,15 +1363,23 @@ export default function App() {
       setActiveRoom(json.room);
       setView('rooms');
     } catch {
-      reportConnectivityState(false);
+      const onlineNow = await checkDeviceConnectivity();
+      if (!onlineNow) {
+        reportConnectivityState(false);
+      }
       if (createModalGame.sourceType === 'builtin') {
-        launchOfflineGame(createModalGame, {
-          ludoPlayMode: createModalGame.id === 'ludo' ? createLudoPlayMode : undefined,
+        const gameRef = createModalGame;
+        setCreateModalGame(null);
+        setOfflinePlayPrompt({
+          game: gameRef,
+          mode: 'create',
+          reason: onlineNow ? 'server_unreachable' : 'offline',
+          ludoPlayMode: gameRef.id === 'ludo' ? createLudoPlayMode : undefined,
           maxPlayers: createMaxPlayers,
-          autoStart: false,
+          hasPresetOptions: true,
         });
       } else {
-        showToast('Device appears offline. External games require internet.');
+        showToast('External games require an active multiplayer server connection.');
       }
     }
   };
@@ -1242,10 +1388,19 @@ export default function App() {
     gameId: string,
     options?: { maxPlayers?: number; entryFeeUsdt?: number; walletPassword?: string }
   ) => {
+    const targetGame = games.find((g) => g.id === gameId) || games[0];
     if (!isOnline) {
-      const targetGame = games.find((g) => g.id === gameId) || games[0];
       if (targetGame) {
-        launchOfflineGame(targetGame, { autoStart: true });
+        if (targetGame.sourceType === 'external') {
+          showToast('External web games require an internet connection.');
+          return;
+        }
+        setOfflinePlayPrompt({
+          game: targetGame,
+          mode: 'quick',
+          reason: 'offline',
+          maxPlayers: options?.maxPlayers,
+        });
       }
       return;
     }
@@ -1260,7 +1415,19 @@ export default function App() {
           return;
         }
         activeToken = await quickGuestSignIn();
-        if (!activeToken) return;
+        if (!activeToken) {
+          const onlineNow = await checkDeviceConnectivity();
+          if (!onlineNow) reportConnectivityState(false);
+          if (targetGame && targetGame.sourceType === 'builtin') {
+            setOfflinePlayPrompt({
+              game: targetGame,
+              mode: 'quick',
+              reason: onlineNow ? 'server_unreachable' : 'offline',
+              maxPlayers: options?.maxPlayers,
+            });
+          }
+          return;
+        }
       }
       const res = await fetch('/api/matchmaking', {
         method: 'POST',
@@ -1275,8 +1442,28 @@ export default function App() {
           walletPassword: stake > 0 ? options?.walletPassword : undefined,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) {
+      const raw = await res.text();
+      let json: {
+        room?: GameRoom;
+        matched?: boolean;
+        wallet?: UsdtWallet;
+        error?: string;
+      } = {};
+      try {
+        json = raw ? (JSON.parse(raw) as typeof json) : {};
+      } catch {
+        json = {};
+      }
+      if (!res.ok || !json.room) {
+        if (!json.error && res.status >= 404 && targetGame && targetGame.sourceType === 'builtin') {
+          setOfflinePlayPrompt({
+            game: targetGame,
+            mode: 'quick',
+            reason: 'server_unreachable',
+            maxPlayers: options?.maxPlayers,
+          });
+          return;
+        }
         showToast(json.error || 'Matchmaking error');
         return;
       }
@@ -1301,12 +1488,19 @@ export default function App() {
           : 'Created fresh public match room!'
       );
     } catch {
-      reportConnectivityState(false);
-      const targetGame = games.find((g) => g.id === gameId) || games[0];
+      const onlineNow = await checkDeviceConnectivity();
+      if (!onlineNow) {
+        reportConnectivityState(false);
+      }
       if (targetGame && targetGame.sourceType === 'builtin') {
-        launchOfflineGame(targetGame, { autoStart: true });
+        setOfflinePlayPrompt({
+          game: targetGame,
+          mode: 'quick',
+          reason: onlineNow ? 'server_unreachable' : 'offline',
+          maxPlayers: options?.maxPlayers,
+        });
       } else {
-        showToast('No internet connection available.');
+        showToast('Multiplayer server is unavailable right now.');
       }
     }
   };
@@ -2559,6 +2753,8 @@ export default function App() {
                     if (res.ok) {
                       setUser(json.user);
                       showToast('Profile saved');
+                    } else {
+                      showToast(json.error || 'Could not save profile');
                     }
                   }}
                   onClaimDaily={async () => {
@@ -2777,18 +2973,26 @@ export default function App() {
                 </button>
               </div>
             )}
-            <AdminDashboard
-              token={token}
-              currentUser={user}
-              activeTab={adminTab}
-              onTabChange={setAdminTab}
-              liveStatsOverride={liveAdminStats}
-              onUserUpdated={setUser}
-              onGoogleAuthUpdated={setGoogleAuthStatus}
-              onPaymentConfigUpdated={setPaymentConfig}
-              onRequireAuth={() => setAuthModalOpen(true)}
-              onToast={showToast}
-            />
+            <Suspense
+              fallback={
+                <div className="max-w-lg mx-auto px-4 py-16 text-center text-sm text-slate-400">
+                  Loading Admin Console...
+                </div>
+              }
+            >
+              <AdminDashboard
+                token={token}
+                currentUser={user}
+                activeTab={adminTab}
+                onTabChange={setAdminTab}
+                liveStatsOverride={liveAdminStats}
+                onUserUpdated={setUser}
+                onGoogleAuthUpdated={setGoogleAuthStatus}
+                onPaymentConfigUpdated={setPaymentConfig}
+                onRequireAuth={() => setAuthModalOpen(true)}
+                onToast={showToast}
+              />
+            </Suspense>
           </div>
         )}
       </div>
@@ -2826,6 +3030,7 @@ export default function App() {
                 [
                   { id: 'overview', label: 'Overview', icon: <Activity className="w-4 h-4" /> },
                   { id: 'players', label: 'Players', icon: <Users className="w-4 h-4" /> },
+                  { id: 'admin_team', label: 'Admin Team', icon: <ShieldCheck className="w-4 h-4" /> },
                   { id: 'announcements', label: 'Announcements', icon: <Megaphone className="w-4 h-4" /> },
                   { id: 'games', label: 'Games', icon: <Gamepad2 className="w-4 h-4" /> },
                   { id: 'connector', label: 'External Connector', icon: <PlugZap className="w-4 h-4" /> },
@@ -3139,6 +3344,104 @@ export default function App() {
                 {isOnline ? 'Launch Room & Get Code' : 'Play Offline vs Hive Bots'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* OFFLINE / SERVER-UNREACHABLE PLAY CONFIRMATION MODAL */}
+      {offlinePlayPrompt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Gamepad2 className="w-5 h-5 text-amber-400" />
+                <h3 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                  {offlinePlayPrompt.reason === 'offline'
+                    ? 'Device Is Offline'
+                    : 'Online Server Unreachable'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOfflinePlayPrompt(null)}
+                className="p-1.5 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-300 leading-relaxed">
+              {offlinePlayPrompt.reason === 'offline'
+                ? `No internet connection is detected on your device. Would you like to play ${offlinePlayPrompt.game.title} offline against Hive Bots? Reconnect to play online as a Guest or Member.`
+                : `Your device appears online, but the multiplayer server did not respond. Would you like to play ${offlinePlayPrompt.game.title} offline against Hive Bots instead?`}
+            </p>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const prompt = offlinePlayPrompt;
+                  setOfflinePlayPrompt(null);
+                  if (prompt.mode === 'create' && !prompt.hasPresetOptions) {
+                    setCreateModalGame(prompt.game);
+                    setCreatePublic(false);
+                    setCreateMaxPlayers(prompt.game.maxPlayers);
+                    setCreateLudoPlayMode('solo');
+                    setCreateEntryFeeUsdt('');
+                    setCreateWalletPassword('');
+                    setShowCreateWalletPwd(false);
+                  } else {
+                    launchOfflineGame(prompt.game, {
+                      ludoPlayMode: prompt.ludoPlayMode,
+                      maxPlayers: prompt.maxPlayers,
+                      autoStart: prompt.mode === 'quick',
+                    });
+                  }
+                }}
+                className="flex-1 min-h-[42px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+              >
+                Play Offline vs Hive Bots
+              </button>
+              <button
+                type="button"
+                disabled={offlinePromptChecking}
+                onClick={async () => {
+                  const prompt = offlinePlayPrompt;
+                  setOfflinePromptChecking(true);
+                  try {
+                    const onlineNow = await checkDeviceConnectivity();
+                    reportConnectivityState(onlineNow);
+                    if (onlineNow) {
+                      setOfflinePlayPrompt(null);
+                      if (prompt.mode === 'create') {
+                        setCreateModalGame(prompt.game);
+                        setCreatePublic(true);
+                        setCreateMaxPlayers(prompt.maxPlayers ?? prompt.game.maxPlayers);
+                        setCreateLudoPlayMode(prompt.ludoPlayMode ?? 'solo');
+                        setCreateEntryFeeUsdt('');
+                        setCreateWalletPassword('');
+                        setShowCreateWalletPwd(false);
+                      } else {
+                        showToast('Back online! Starting online matchmaking...');
+                        void handleQuickMatch(prompt.game.id, { maxPlayers: prompt.maxPlayers });
+                      }
+                    } else {
+                      showToast('Still offline. Check your Wi-Fi or mobile data, or play offline.');
+                    }
+                  } finally {
+                    setOfflinePromptChecking(false);
+                  }
+                }}
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-amber-400 cursor-pointer disabled:opacity-60"
+              >
+                {offlinePromptChecking ? 'Checking...' : 'Retry Online'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOfflinePlayPrompt(null)}
+                className="min-h-[42px] px-3 rounded-xl text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -3577,10 +3880,10 @@ export default function App() {
                     <input
                       type={showAuthPassword ? 'text' : 'password'}
                       required
-                      minLength={6}
+                      minLength={claimAdminMode ? 6 : undefined}
                       value={authPassword}
                       onChange={(e) => setAuthPassword(e.target.value)}
-                      placeholder="Password (6+ chars)"
+                      placeholder={claimAdminMode ? 'Password (6+ chars)' : 'Password'}
                       className="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-sm"
                     />
                     <button
@@ -3631,6 +3934,29 @@ export default function App() {
                     placeholder="Email address"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-sm"
                   />
+                  <input
+                    type="tel"
+                    value={authPhone}
+                    onChange={(e) => setAuthPhone(e.target.value)}
+                    placeholder="Phone Number (optional)"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-sm"
+                  />
+                  <select
+                    aria-label="Country"
+                    value={authCountry}
+                    onChange={(e) => setAuthCountry(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white"
+                  >
+                    <option value="">Select Country (optional)</option>
+                    {authCountry && !WORLD_COUNTRIES.includes(authCountry) && (
+                      <option value={authCountry}>{authCountry}</option>
+                    )}
+                    {WORLD_COUNTRIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
                   <div className="relative">
                     <input
                       type={showAuthPassword ? 'text' : 'password'}

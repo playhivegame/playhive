@@ -127,7 +127,7 @@ export const SnakeArenaCanvas: React.FC<Props> = ({
   const ranked = Object.values(state.snakes).sort((a, b) => b.score - a.score);
 
   return (
-    <div className="flex flex-col items-center gap-4 py-2">
+    <div className="w-full max-w-3xl mx-auto flex flex-col items-center gap-4 py-2">
       {/* Arena HUD */}
       <div className="w-full flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10">
         <div className="flex flex-wrap items-center gap-4">

@@ -110,7 +110,11 @@ export function applyTicTacToeMove(
   };
 }
 
-export function pickTicTacToeBotMove(state: TicTacToeState, botId: string): number {
+export function pickTicTacToeBotMove(
+  state: TicTacToeState,
+  botId: string,
+  protectedUserIds?: Set<string>
+): number {
   const botSymbol = state.symbols[botId] || 'O';
   const oppSymbol = botSymbol === 'X' ? 'O' : 'X';
   const emptyIndices = state.board
@@ -119,6 +123,24 @@ export function pickTicTacToeBotMove(state: TicTacToeState, botId: string): numb
   if (emptyIndices.length === 0) return -1;
 
   const lines = getWinLines(state.boardSize);
+  const opponentProtected = Boolean(
+    protectedUserIds &&
+      protectedUserIds.size > 0 &&
+      Object.keys(state.symbols).some((uid) => uid !== botId && protectedUserIds.has(uid))
+  );
+
+  if (opponentProtected) {
+    const nonWinningCells = emptyIndices.filter((idx) => {
+      const test = [...state.board];
+      test[idx] = botSymbol;
+      return !lines.some((line) => line.every((i) => test[i] === botSymbol));
+    });
+    if (nonWinningCells.length > 0) {
+      return nonWinningCells[Math.floor(Math.random() * nonWinningCells.length)];
+    }
+    return emptyIndices[0];
+  }
+
   for (const idx of emptyIndices) {
     const test = [...state.board];
     test[idx] = botSymbol;
@@ -279,7 +301,8 @@ export function getMovableLudoPawnIds(state: LudoState, userId: string, dice: nu
 
 export function rollLudoDice(
   state: LudoState,
-  userId: string
+  userId: string,
+  options?: { protectedUserIds?: Set<string> }
 ): { ok: boolean; error?: string; state: LudoState } {
   if (state.winnerUserId) return { ok: false, error: 'Match completed', state };
   const currentUserId = state.playerOrder[state.currentTurnIndex];
@@ -289,9 +312,29 @@ export function rollLudoDice(
   const now = Date.now();
   const afterThreeSixes = state.consecutiveSixes >= 3;
   // Maximum 3 sixes in a row per turn; after 3 sixes, 4th roll is a random 1..5 (never a 4th six)
-  const dice = afterThreeSixes
+  let dice = afterThreeSixes
     ? Math.floor(Math.random() * 5) + 1
     : Math.floor(Math.random() * 6) + 1;
+
+  if (options?.protectedUserIds?.has(userId) && !afterThreeSixes) {
+    const targetOwnerId = getLudoControllableOwnerId(state, userId);
+    const pawns = state.pawns[targetOwnerId] || [];
+    const exactHomeRoll = [1, 2, 3, 4, 5, 6].find((d) =>
+      pawns.some((p) => p.progress >= 0 && p.progress + d === 56)
+    );
+    if (exactHomeRoll !== undefined) {
+      dice = exactHomeRoll;
+    } else if (pawns.every((p) => p.progress === -1)) {
+      dice = 6;
+    } else if (getMovableLudoPawnIds(state, userId, dice).length === 0) {
+      const legalDice = [6, 5, 4, 3, 2, 1].filter(
+        (d) => getMovableLudoPawnIds(state, userId, d).length > 0
+      );
+      if (legalDice.length > 0) {
+        dice = legalDice[0];
+      }
+    }
+  }
   const consecutiveSixes = dice === 6 ? state.consecutiveSixes + 1 : 0;
 
   const movable = getMovableLudoPawnIds(state, userId, dice);
@@ -334,7 +377,8 @@ export function rollLudoDice(
 export function moveLudoPawn(
   state: LudoState,
   userId: string,
-  pawnId: number
+  pawnId: number,
+  options?: { protectedUserIds?: Set<string> }
 ): { ok: boolean; error?: string; state: LudoState; finished?: boolean } {
   if (state.winnerUserId) return { ok: false, error: 'Match completed', state };
   const currentUserId = state.playerOrder[state.currentTurnIndex];
@@ -399,6 +443,9 @@ export function moveLudoPawn(
     for (const oppId of state.playerOrder) {
       if (oppId === targetOwnerId) continue;
       if (state.playMode === 'team' && actorTeam && state.teams?.[oppId] === actorTeam) {
+        continue;
+      }
+      if (options?.protectedUserIds?.has(oppId) && !options.protectedUserIds.has(userId)) {
         continue;
       }
       const oppColor = state.colors[oppId];
@@ -550,19 +597,52 @@ export function handleLudoTurnTimeout(state: LudoState): { state: LudoState; fin
   };
 }
 
-export function pickLudoBotAction(state: LudoState, botId: string): { type: 'roll' } | { type: 'move'; pawnId: number } {
+export function pickLudoBotAction(
+  state: LudoState,
+  botId: string,
+  protectedUserIds?: Set<string>
+): { type: 'roll' } | { type: 'move'; pawnId: number } {
   if (!state.hasRolled || state.diceValue === null) {
     return { type: 'roll' };
   }
   const targetOwnerId = getLudoControllableOwnerId(state, botId);
   const movable = getMovableLudoPawnIds(state, botId, state.diceValue);
   const pawns = state.pawns[targetOwnerId] || [];
+  const hasProtectedOpponent = Boolean(
+    protectedUserIds &&
+      protectedUserIds.size > 0 &&
+      state.playerOrder.some((uid) => uid !== botId && protectedUserIds.has(uid))
+  );
+  const botColor = state.colors[targetOwnerId];
+
   const scored = movable
     .map((id) => {
       const p = pawns.find((x) => x.id === id)!;
+      const nextProg = p.progress === -1 ? 0 : p.progress + state.diceValue!;
       let priority = p.progress;
-      if (p.progress + state.diceValue! === 56) priority += 200;
+      if (nextProg === 56) {
+        const remainingOtherHome = pawns.filter((x) => x.id !== id && x.progress < 56).length;
+        if (hasProtectedOpponent && remainingOtherHome === 0) {
+          priority -= 1000;
+        } else {
+          priority += hasProtectedOpponent ? 10 : 200;
+        }
+      }
       if (p.progress === -1) priority += 100;
+
+      if (hasProtectedOpponent && protectedUserIds) {
+        const landedTile = getLudoGlobalTile(botColor, nextProg);
+        if (landedTile !== null && !LUDO_SAFE_TILES.has(landedTile)) {
+          const hitsProtected = state.playerOrder.some((uid) => {
+            if (!protectedUserIds.has(uid)) return false;
+            const oppColor = state.colors[uid];
+            return (state.pawns[uid] || []).some(
+              (op) => getLudoGlobalTile(oppColor, op.progress) === landedTile
+            );
+          });
+          if (hitsProtected) priority -= 500;
+        }
+      }
       return { id, priority };
     })
     .sort((a, b) => b.priority - a.priority);
@@ -719,9 +799,13 @@ export function pickSnakeBotDirection(state: SnakeArenaState, botId: string): 'U
   return safeDirs[0];
 }
 
-export function stepSnakeArenaTick(state: SnakeArenaState): { state: SnakeArenaState; finished: boolean } {
+export function stepSnakeArenaTick(
+  state: SnakeArenaState,
+  options?: { protectedUserIds?: Set<string> }
+): { state: SnakeArenaState; finished: boolean } {
   if (state.winnerUserId) return { state, finished: true };
 
+  const protectedSet = options?.protectedUserIds;
   const nextTick = state.tick + 1;
   const timeLeftSec = Math.max(0, 90 - Math.floor((nextTick * 140) / 1000));
 
@@ -733,12 +817,36 @@ export function stepSnakeArenaTick(state: SnakeArenaState): { state: SnakeArenaS
       nextSnakes[uid] = s;
       continue;
     }
-    const dir = s.nextDir;
+    let dir = s.nextDir;
     const head = s.body[0];
-    const nx = head.x + (dir === 'RIGHT' ? 1 : dir === 'LEFT' ? -1 : 0);
-    const ny = head.y + (dir === 'DOWN' ? 1 : dir === 'UP' ? -1 : 0);
+    let nx = head.x + (dir === 'RIGHT' ? 1 : dir === 'LEFT' ? -1 : 0);
+    let ny = head.y + (dir === 'DOWN' ? 1 : dir === 'UP' ? -1 : 0);
+
+    // Never-lose shield: keep protected snake safely inside arena walls
+    if (
+      protectedSet?.has(uid) &&
+      (nx < 0 || nx >= state.gridWidth || ny < 0 || ny >= state.gridHeight)
+    ) {
+      const allDirs: ('UP' | 'DOWN' | 'LEFT' | 'RIGHT')[] = ['UP', 'DOWN', 'LEFT', 'RIGHT'];
+      const candidates = allDirs.filter((d) => {
+        if (OPPOSITE_DIR[s.dir] === d) return false;
+        const cx = head.x + (d === 'RIGHT' ? 1 : d === 'LEFT' ? -1 : 0);
+        const cy = head.y + (d === 'DOWN' ? 1 : d === 'UP' ? -1 : 0);
+        return cx >= 0 && cx < state.gridWidth && cy >= 0 && cy < state.gridHeight;
+      });
+      const chosen = candidates[0];
+      if (chosen) {
+        dir = chosen;
+        nx = head.x + (dir === 'RIGHT' ? 1 : dir === 'LEFT' ? -1 : 0);
+        ny = head.y + (dir === 'DOWN' ? 1 : dir === 'UP' ? -1 : 0);
+      } else {
+        nx = Math.max(0, Math.min(state.gridWidth - 1, nx));
+        ny = Math.max(0, Math.min(state.gridHeight - 1, ny));
+      }
+    }
+
     nextHeads[uid] = { x: nx, y: ny };
-    nextSnakes[uid] = { ...s, dir };
+    nextSnakes[uid] = { ...s, dir, nextDir: dir };
   }
 
   let foods = [...state.foods];
@@ -748,7 +856,9 @@ export function stepSnakeArenaTick(state: SnakeArenaState): { state: SnakeArenaS
     if (!s.alive) continue;
     const nh = nextHeads[uid];
     if (nh.x < 0 || nh.x >= state.gridWidth || nh.y < 0 || nh.y >= state.gridHeight) {
-      nextSnakes[uid] = { ...s, alive: false };
+      if (!protectedSet?.has(uid)) {
+        nextSnakes[uid] = { ...s, alive: false };
+      }
       continue;
     }
 
@@ -766,6 +876,7 @@ export function stepSnakeArenaTick(state: SnakeArenaState): { state: SnakeArenaS
 
   for (const [uid, s] of Object.entries(nextSnakes)) {
     if (!s.alive) continue;
+    if (protectedSet?.has(uid)) continue; // Protected snake cannot die from self or opponent collisions
     const head = s.body[0];
     if (s.body.slice(1).some((seg) => seg.x === head.x && seg.y === head.y)) {
       nextSnakes[uid] = { ...s, alive: false };
@@ -801,6 +912,9 @@ export function stepSnakeArenaTick(state: SnakeArenaState): { state: SnakeArenaS
   let winnerUserId: string | null = null;
   if (finished) {
     const ranked = Object.values(nextSnakes).sort((a, b) => {
+      const aProt = protectedSet?.has(a.userId) ? 1 : 0;
+      const bProt = protectedSet?.has(b.userId) ? 1 : 0;
+      if (aProt !== bProt) return bProt - aProt;
       if (a.alive !== b.alive) return a.alive ? -1 : 1;
       return b.score - a.score;
     });

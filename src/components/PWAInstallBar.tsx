@@ -1,10 +1,27 @@
-import React, { useState } from 'react';
-import { Download, Smartphone, Check, X } from 'lucide-react';
-import { usePWAInstall, useOnlineStatus } from '../hooks/usePWAInstall';
+import React, { useEffect, useState } from 'react';
+import { Download, Smartphone, Check, X, ExternalLink, RefreshCw } from 'lucide-react';
+import {
+  checkDeviceConnectivity,
+  reportConnectivityState,
+  usePWAInstall,
+  useOnlineStatus,
+} from '../hooks/usePWAInstall';
 
 export const PWAInstallBar: React.FC = () => {
-  const { isInstalled, isIOS, install, markInstalled } = usePWAInstall();
+  const { hasNativePrompt, isInstalled, isIOS, isAndroid, isInIframe, install, markInstalled } =
+    usePWAInstall();
   const [showGuideModal, setShowGuideModal] = useState(false);
+
+  // If the native prompt arrives while the guide modal is open, trigger it automatically
+  useEffect(() => {
+    if (showGuideModal && hasNativePrompt) {
+      void install().then((res) => {
+        if (res === 'accepted' || res === 'dismissed') {
+          setShowGuideModal(false);
+        }
+      });
+    }
+  }, [showGuideModal, hasNativePrompt, install]);
 
   // Requirement: if user installed once then hide; if no install recorded then show
   if (isInstalled) return null;
@@ -69,11 +86,32 @@ export const PWAInstallBar: React.FC = () => {
               </button>
             </div>
 
-            {isIOS ? (
+            {isInIframe ? (
+              <div className="mt-4 space-y-3">
+                <p className="text-sm text-slate-700 dark:text-slate-300">
+                  Browsers block one-tap PWA installation inside embedded preview frames. Open Play Hive in its own browser tab to install it directly.
+                </p>
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '/'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  Open in Full Browser Tab to Install
+                </a>
+              </div>
+            ) : isIOS ? (
               <ol className="mt-4 space-y-2 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside">
                 <li>Tap the <strong>Share</strong> button in Safari’s toolbar.</li>
                 <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
                 <li>Tap <strong>Add</strong> to launch Play Hive like a native app.</li>
+              </ol>
+            ) : isAndroid ? (
+              <ol className="mt-4 space-y-2 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside">
+                <li>Tap the <strong>⋮</strong> menu in the top-right corner of Chrome.</li>
+                <li>Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.</li>
+                <li>Confirm <strong>Install</strong> to add Play Hive to your Android launcher.</li>
               </ol>
             ) : (
               <ol className="mt-4 space-y-2 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside">
@@ -111,11 +149,29 @@ export const PWAInstallBar: React.FC = () => {
 
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
+  const [checking, setChecking] = useState(false);
   if (isOnline) return null;
   return (
     <div className="fixed bottom-20 md:bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-slate-950 shadow-lg">
       <span className="h-2 w-2 rounded-full bg-slate-950 animate-pulse" />
-      <span>Offline Mode — Playing locally with Hive Bots &amp; saved progress</span>
+      <span>Offline Mode — Playing locally with Hive Bots</span>
+      <button
+        type="button"
+        disabled={checking}
+        onClick={async () => {
+          setChecking(true);
+          try {
+            const ok = await checkDeviceConnectivity();
+            reportConnectivityState(ok);
+          } finally {
+            setChecking(false);
+          }
+        }}
+        className="ml-1 inline-flex items-center gap-1 rounded-lg bg-slate-950/15 hover:bg-slate-950/25 px-2 py-0.5 text-[11px] font-bold cursor-pointer"
+      >
+        <RefreshCw className={`w-3 h-3 ${checking ? 'animate-spin' : ''}`} />
+        {checking ? '...' : 'Retry'}
+      </button>
     </div>
   );
 };

@@ -10,6 +10,7 @@ create table if not exists public.profiles (
   auth_user_id uuid unique references auth.users(id) on delete set null,
   username text unique not null,
   email text unique,
+  phone text unique,
   auth_provider text not null default 'local' check (auth_provider in ('local', 'google', 'guest')),
   google_id text unique,
   is_guest boolean not null default false,
@@ -40,6 +41,7 @@ create table if not exists public.profiles (
 );
 
 -- Idempotent migration guards if public.profiles already existed
+alter table public.profiles add column if not exists phone text;
 alter table public.profiles add column if not exists auth_provider text not null default 'local';
 alter table public.profiles add column if not exists google_id text;
 alter table public.profiles add column if not exists country text not null default 'Global';
@@ -60,18 +62,51 @@ exception when others then null;
 end $$;
 
 create unique index if not exists idx_profiles_google_id on public.profiles (google_id) where google_id is not null;
+create unique index if not exists idx_profiles_phone on public.profiles (phone) where phone is not null;
+create index if not exists idx_profiles_country on public.profiles (country);
+
+-- Normalize blank phone to NULL (so Google / guest accounts never collide on unique phone) and blank country to 'Global'
+create or replace function public.normalize_profile_contact_fields()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if new.phone is not null and length(trim(new.phone)) = 0 then
+    new.phone := null;
+  elsif new.phone is not null then
+    new.phone := left(trim(new.phone), 32);
+  end if;
+
+  if new.country is null or length(trim(new.country)) = 0 then
+    new.country := 'Global';
+  else
+    new.country := left(trim(new.country), 60);
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_normalize_profile_contact_fields on public.profiles;
+create trigger trg_normalize_profile_contact_fields
+  before insert or update on public.profiles
+  for each row execute function public.normalize_profile_contact_fields();
 
 -- Server-only credentials & password reset tables (strictly RLS-locked to service_role)
 create table if not exists public.user_credentials (
   user_id text primary key references public.profiles(id) on delete cascade,
   username text not null,
   email text unique not null,
+  phone text,
   password_hash text,
   password_salt text,
   google_id text unique,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.user_credentials add column if not exists phone text;
 
 create table if not exists public.password_reset_tokens (
   email text primary key,
@@ -415,6 +450,11 @@ alter table public.payment_transactions add column if not exists tx_hash text;
 alter table public.payment_transactions add column if not exists admin_note text;
 alter table public.payment_transactions add column if not exists reviewed_by text references public.profiles(id) on delete set null;
 alter table public.payment_transactions add column if not exists reviewed_at timestamptz;
+alter table public.payment_transactions add column if not exists on_chain_verified boolean not null default false;
+alter table public.payment_transactions add column if not exists confirmations integer not null default 0;
+alter table public.payment_transactions add column if not exists block_number bigint;
+alter table public.payment_transactions add column if not exists explorer_url text;
+alter table public.payment_transactions add column if not exists verification_message text;
 
 do $$
 begin
@@ -480,8 +520,19 @@ create table if not exists public.usdt_transfers (
   status text not null default 'completed' check (status in ('pending', 'completed', 'rejected')),
   reviewed_by text,
   reviewed_at timestamptz,
+  on_chain_verified boolean not null default false,
+  confirmations integer not null default 0,
+  block_number bigint,
+  explorer_url text,
+  verification_message text,
   created_at timestamptz not null default now()
 );
+
+alter table public.usdt_transfers add column if not exists on_chain_verified boolean not null default false;
+alter table public.usdt_transfers add column if not exists confirmations integer not null default 0;
+alter table public.usdt_transfers add column if not exists block_number bigint;
+alter table public.usdt_transfers add column if not exists explorer_url text;
+alter table public.usdt_transfers add column if not exists verification_message text;
 
 do $$
 begin
@@ -1262,6 +1313,51 @@ create policy "site_settings_select_all" on public.site_settings
 drop policy if exists "site_settings_admin_all" on public.site_settings;
 create policy "site_settings_admin_all" on public.site_settings
   for all using (public.is_admin()) with check (public.is_admin());
+
+-- ==========================================
+-- 10B. ADMIN TEAM & NEVER-LOSE PROTECTION
+-- ==========================================
+create table if not exists public.admin_team_members (
+  id text primary key default gen_random_uuid()::text,
+  user_id text,
+  email text,
+  phone text,
+  label text,
+  never_lose boolean not null default true,
+  created_by text references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint admin_team_members_identifier_required check (
+    nullif(trim(coalesce(user_id, '')), '') is not null
+    or nullif(trim(coalesce(email, '')), '') is not null
+    or nullif(trim(coalesce(phone, '')), '') is not null
+  )
+);
+
+create index if not exists idx_admin_team_user_id on public.admin_team_members (lower(user_id)) where user_id is not null;
+create index if not exists idx_admin_team_email on public.admin_team_members (lower(email)) where email is not null;
+create index if not exists idx_admin_team_phone on public.admin_team_members (phone) where phone is not null;
+
+alter table public.admin_team_members enable row level security;
+
+drop policy if exists "admin_team_members_admin_all" on public.admin_team_members;
+create policy "admin_team_members_admin_all" on public.admin_team_members
+  for all using (public.is_admin()) with check (public.is_admin());
+
+-- ==========================================
+-- 10C. SERVER SESSIONS (SERVICE_ROLE ONLY)
+-- ==========================================
+create table if not exists public.server_sessions (
+  token text primary key,
+  user_id text not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+
+create index if not exists idx_server_sessions_user on public.server_sessions (user_id);
+create index if not exists idx_server_sessions_expires on public.server_sessions (expires_at);
+
+alter table public.server_sessions enable row level security;
 
 -- Seed singleton public settings row safely
 insert into public.site_settings (id) values (1) on conflict (id) do nothing;

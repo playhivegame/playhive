@@ -31,9 +31,9 @@ export const TicTacToeBoard: React.FC<Props> = ({
   };
 
   return (
-    <div className="flex flex-col items-center justify-center py-4 px-2">
-      {/* Turn / Outcome Banner */}
-      <div className="mb-5 flex flex-wrap items-center justify-center gap-4 text-sm">
+    <div className="w-full flex flex-col items-center justify-center py-4 px-2">
+      {/* Turn / Outcome Banner (fixed min-height so board stays stationary) */}
+      <div className="mb-5 min-h-[44px] flex flex-wrap items-center justify-center gap-4 text-sm">
         {state.winnerUserId ? (
           <div className="px-4 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 font-semibold">
             {winner?.username || 'Player'} wins the match!

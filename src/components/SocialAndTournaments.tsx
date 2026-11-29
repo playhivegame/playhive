@@ -50,6 +50,7 @@ import type {
   UserProfile,
 } from '../types/platform';
 import { computePlayerRanking, PERFORMANCE_BADGE_CATALOG } from '../utils/ranking';
+import { WORLD_COUNTRIES } from '../utils/countries';
 import { AVATAR_OPTIONS, AvatarBadge } from './AvatarBadge';
 import { InviteShareBar } from './InviteShareBar';
 import { PerformanceBadgeList, RankBadge } from './RankBadge';
@@ -885,7 +886,14 @@ interface ProfileViewProps {
   myTransactions?: PaymentTransaction[];
   usdtWallet?: UsdtWallet | null;
   usdtTransfers?: UsdtTransferRecord[];
-  onUpdateProfile: (data: { username: string; bio: string; avatarId: string; equippedFrame: string; country?: string }) => void;
+  onUpdateProfile: (data: {
+    username: string;
+    bio: string;
+    avatarId: string;
+    equippedFrame: string;
+    country?: string;
+    phone?: string;
+  }) => void;
   onClaimDaily: () => void;
   onBuyCosmetic: (itemId: string) => void;
   onUpgradePro: (plan: PaymentPlanId) => void;
@@ -962,6 +970,15 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
   const [bio, setBio] = useState(user.bio);
   const [avatarId, setAvatarId] = useState(user.avatarId);
   const [country, setCountry] = useState(user.country || '');
+  const [phone, setPhone] = useState(user.phone || '');
+
+  useEffect(() => {
+    setUsername(user.username);
+    setBio(user.bio);
+    setAvatarId(user.avatarId);
+    setCountry(user.country || '');
+    setPhone(user.phone || '');
+  }, [user.id, user.username, user.bio, user.avatarId, user.country, user.phone]);
 
   // Payment Method Drawer & USDT Checkout states
   const [showPaymentDrawer, setShowPaymentDrawer] = useState(false);
@@ -1113,6 +1130,11 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
           </div>
 
           <div className="space-y-3">
+            {user.authProvider === 'google' && (!user.phone || !user.country || user.country === 'Global') && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 text-xs text-amber-500 dark:text-amber-300">
+                Signed in with Google — add your <strong>Phone Number</strong> and select your <strong>Country</strong> below to complete your profile.
+              </div>
+            )}
             <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
               Display Username
               <input
@@ -1133,11 +1155,29 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
             </label>
             <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
               Country
-              <input
-                type="text"
+              <select
                 value={country}
                 onChange={(e) => setCountry(e.target.value)}
-                placeholder="e.g. United States, Bangladesh, United Kingdom"
+                className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white"
+              >
+                <option value="">Select Country</option>
+                {country && !WORLD_COUNTRIES.includes(country) && (
+                  <option value={country}>{country}</option>
+                )}
+                {WORLD_COUNTRIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Phone Number
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="e.g. +1 555 234 5678"
                 className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white"
               />
             </label>
@@ -1169,6 +1209,7 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
                   avatarId,
                   equippedFrame: user.equippedFrame,
                   country: country.trim() || undefined,
+                  phone: phone.trim(),
                 })
               }
               className="w-full min-h-[42px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm cursor-pointer"

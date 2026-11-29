@@ -444,14 +444,10 @@ export const LudoBoard: React.FC<Props> = ({
 
   const displayedFace = state.diceValue ?? 6;
   const boardMaxWidthClass = maximized
-    ? isOffline
-      ? 'max-w-[min(88vw,50dvh)] sm:max-w-[min(74vw,54dvh)]'
-      : 'max-w-[min(90vw,54dvh)] sm:max-w-[min(76vw,58dvh)]'
+    ? 'max-w-[min(90vw,54dvh)] sm:max-w-[min(76vw,58dvh)]'
+    : isOffline
+    ? 'max-w-[min(90vw,460px)]'
     : 'max-w-[470px]';
-
-  // In offline mode: Red & Green roll at Top; Blue & Yellow roll at Bottom (hiding the inactive slot)
-  const showTopDice = isOffline && (turnColor === 'red' || turnColor === 'green');
-  const showBottomDice = !isOffline || turnColor === 'blue' || turnColor === 'yellow';
 
   const isTeamMode = state.playMode === 'team' && Boolean(state.teams);
   const teamStats = isTeamMode
@@ -466,15 +462,13 @@ export const LudoBoard: React.FC<Props> = ({
       })
     : null;
 
-  const renderActiveDiceBlock = (slot: 'top' | 'bottom') => (
+  const renderActiveDiceBlock = () => (
     <div
-      key={`dice-slot-${slot}`}
-      className={`w-full ${boardMaxWidthClass} flex flex-col items-center gap-2 ${
-        slot === 'top' ? 'pb-1' : 'pt-1'
-      }`}
+      key="dice-dock-fixed"
+      className={`w-full ${boardMaxWidthClass} mx-auto flex flex-col items-center justify-center gap-2 pt-1 min-h-[164px]`}
     >
-      <div className="text-center space-y-0.5">
-        <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+      <div className="text-center space-y-0.5 min-h-[38px] flex flex-col items-center justify-center w-full">
+        <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 line-clamp-1 max-w-full">
           {state.winnerUserId
             ? state.winningTeam
               ? `Team ${state.winningTeam} won the Ludo match!`
@@ -483,7 +477,7 @@ export const LudoBoard: React.FC<Props> = ({
         </div>
         <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center justify-center gap-2">
           <span
-            className="w-2.5 h-2.5 rounded-full inline-block"
+            className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
             style={{ backgroundColor: diceTheme.fill }}
           />
           <span>
@@ -539,10 +533,10 @@ export const LudoBoard: React.FC<Props> = ({
   );
 
   return (
-    <div className="flex flex-col items-center gap-3.5 py-1 w-full">
+    <div className="flex flex-col items-center justify-center gap-3 py-1 w-full">
       {/* Ludo King Team Play Status Strip */}
       <div
-        className={`w-full ${boardMaxWidthClass} flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs`}
+        className={`w-full ${boardMaxWidthClass} mx-auto flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs`}
       >
         <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
           {isTeamMode ? (
@@ -575,11 +569,8 @@ export const LudoBoard: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* TOP 3D ROLLING DICE (Offline Red / Green Turns Only; hidden when Bottom Dice active) */}
-      {showTopDice && renderActiveDiceBlock('top')}
-
-      {/* Classic Ludo King 15x15 Board — extra top/side room & overflow-visible so pawns render cleanly above board & border */}
-      <div className={`w-full ${boardMaxWidthClass} pt-3 pb-1 px-1.5`}>
+      {/* Classic Ludo King 15x15 Board — fixed centered position across all turns */}
+      <div className={`w-full ${boardMaxWidthClass} mx-auto pt-2 pb-1 px-1.5`}>
         <div
           className="w-full aspect-square relative overflow-visible rounded-2xl border-[5px] border-[#D99B26] bg-[#FFFDF7] shadow-[0_18px_45px_rgba(0,0,0,0.45)] select-none"
         >
@@ -755,11 +746,11 @@ export const LudoBoard: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* BOTTOM 3D ROLLING DICE (Online always, or Offline Blue / Yellow Turns Only; hidden when Top Dice active) */}
-      {showBottomDice && renderActiveDiceBlock('bottom')}
+      {/* FIXED STATIONARY 3D ROLLING DICE DOCK (never shifts board up/down across turns) */}
+      {renderActiveDiceBlock()}
 
       {/* Player Home Progress, Team Tag & Score Row */}
-      <div className={`w-full ${boardMaxWidthClass} grid grid-cols-2 sm:grid-cols-4 gap-2`}>
+      <div className={`w-full ${boardMaxWidthClass} mx-auto grid grid-cols-2 sm:grid-cols-4 gap-2`}>
         {state.playerOrder.map((uid) => {
           const p = participants.find((x) => x.userId === uid);
           const color = state.colors[uid];

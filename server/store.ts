@@ -1,6 +1,10 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import type {
   AdminAnnouncement,
+  AdminTeamMember,
+  AdminTeamMemberView,
   AnnouncementPriority,
   AppNotification,
   ChatMessage,
@@ -32,6 +36,12 @@ import type {
   UserNotificationItem,
   UserProfile,
 } from '../src/types/platform.ts';
+import {
+  getSupabaseSyncDiagnostics,
+  isSupabaseConfigured,
+  loadStateFromSupabase,
+  persistStateToSupabase,
+} from './supabaseSync.ts';
 
 export const SESSION_SIGNING_KEY =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
@@ -56,6 +66,7 @@ export interface StoredCredentials {
   userId: string;
   username: string;
   email: string;
+  phone?: string;
   passwordHash?: string;
   salt?: string;
   googleId?: string;
@@ -324,6 +335,7 @@ class PlatformStore {
   walletCredentials = new Map<string, { hash: string; salt: string }>(); // key: userId or ADMIN_TREASURY_ID (server-only)
   notifications: AppNotification[] = [];
   announcements: AdminAnnouncement[] = [];
+  adminTeam = new Map<string, AdminTeamMember>();
 
   adminClaimHash: { hash: string; salt: string } | null = null;
   adminAccount: { userId: string; adminId: string; passwordHash: string; salt: string } | null = null;
@@ -384,12 +396,207 @@ class PlatformStore {
     ],
   };
 
+  private stateFilePath = path.resolve(process.cwd(), '.data', 'playhive-state.json');
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor() {
     this.seedInitialCatalog();
     this.seedInitialTournaments();
     this.seedInitialCms();
     this.seedInitialCommunityData();
+    this.loadFromDisk();
     this.getAdminTreasuryWallet();
+  }
+
+  async initPersistence(): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      console.log('Play Hive persistence: local JSON fallback (.data/playhive-state.json)');
+      return;
+    }
+    try {
+      const res = await loadStateFromSupabase(this);
+      console.log(
+        res.seededInitial
+          ? 'Play Hive persistence: initialized Supabase PostgreSQL with default catalog & treasury.'
+          : 'Play Hive persistence: hydrated state from Supabase PostgreSQL.'
+      );
+    } catch (err) {
+      console.warn('Supabase hydration warning (using local fallback until next sync):', err);
+    }
+  }
+
+  getPersistenceInfo() {
+    return {
+      backend: isSupabaseConfigured() ? ('supabase' as const) : ('local-json' as const),
+      supabase: getSupabaseSyncDiagnostics(),
+    };
+  }
+
+  private loadFromDisk() {
+    try {
+      if (!fs.existsSync(this.stateFilePath)) return;
+      const raw = fs.readFileSync(this.stateFilePath, 'utf8');
+      if (!raw.trim()) return;
+      const data = JSON.parse(raw) as Record<string, unknown>;
+      const now = Date.now();
+
+      if (Array.isArray(data.users)) {
+        this.users = new Map(data.users as [string, UserProfile][]);
+      }
+      if (Array.isArray(data.credentials)) {
+        this.credentials = new Map(data.credentials as [string, StoredCredentials][]);
+      }
+      if (Array.isArray(data.sessions)) {
+        this.sessions = new Map(
+          (data.sessions as [string, SessionRecord][]).filter(([, s]) => s && s.expiresAt > now)
+        );
+      }
+      if (data.adminClaimHash && typeof data.adminClaimHash === 'object') {
+        this.adminClaimHash = data.adminClaimHash as { hash: string; salt: string };
+      }
+      if (data.adminAccount && typeof data.adminAccount === 'object') {
+        this.adminAccount = data.adminAccount as {
+          userId: string;
+          adminId: string;
+          passwordHash: string;
+          salt: string;
+        };
+      }
+      if (data.googleAuthConfig && typeof data.googleAuthConfig === 'object') {
+        this.googleAuthConfig = {
+          ...this.googleAuthConfig,
+          ...(data.googleAuthConfig as typeof this.googleAuthConfig),
+        };
+      }
+      if (data.seoSettings && typeof data.seoSettings === 'object') {
+        this.seoSettings = {
+          ...this.seoSettings,
+          ...(data.seoSettings as SiteSeoSettings),
+        };
+      }
+      if (data.paymentSettings && typeof data.paymentSettings === 'object') {
+        this.paymentSettings = {
+          ...this.paymentSettings,
+          ...(data.paymentSettings as PaymentSettings),
+        };
+      }
+      if (Array.isArray(data.cmsPages) && data.cmsPages.length > 0) {
+        this.cmsPages = new Map(data.cmsPages as [string, CmsPage][]);
+      }
+      if (Array.isArray(data.games) && data.games.length > 0) {
+        this.games = new Map(data.games as [string, GameDefinition][]);
+      }
+      if (Array.isArray(data.tournaments) && data.tournaments.length > 0) {
+        this.tournaments = new Map(data.tournaments as [string, Tournament][]);
+      }
+      if (Array.isArray(data.usdtWallets)) {
+        this.usdtWallets = new Map(data.usdtWallets as [string, UsdtWallet][]);
+      }
+      if (Array.isArray(data.walletCredentials)) {
+        this.walletCredentials = new Map(
+          data.walletCredentials as [string, { hash: string; salt: string }][]
+        );
+      }
+      if (Array.isArray(data.usdtTransfers)) {
+        this.usdtTransfers = data.usdtTransfers as UsdtTransferRecord[];
+      }
+      if (Array.isArray(data.transactions)) {
+        this.transactions = data.transactions as PaymentTransaction[];
+      }
+      if (Array.isArray(data.friends)) {
+        this.friends = data.friends as FriendRelation[];
+      }
+      if (Array.isArray(data.familyMembers)) {
+        this.familyMembers = data.familyMembers as FamilyMember[];
+      }
+      if (Array.isArray(data.notifications)) {
+        this.notifications = data.notifications as AppNotification[];
+      }
+      if (Array.isArray(data.announcements)) {
+        this.announcements = data.announcements as AdminAnnouncement[];
+      }
+      if (Array.isArray(data.adminTeam)) {
+        this.adminTeam = new Map(data.adminTeam as [string, AdminTeamMember][]);
+      }
+      if (Array.isArray(data.matchHistory)) {
+        this.matchHistory = data.matchHistory as MatchHistoryRecord[];
+      }
+      if (Array.isArray(data.reports)) {
+        this.reports = data.reports as ModerationReport[];
+      }
+      if (Array.isArray(data.chatMessages) && data.chatMessages.length > 0) {
+        this.chatMessages = data.chatMessages as ChatMessage[];
+      }
+    } catch (err) {
+      console.warn('Could not load persisted Play Hive state, starting with defaults:', err);
+    }
+  }
+
+  saveNow() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    try {
+      const dir = path.dirname(this.stateFilePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const now = Date.now();
+      const validSessions = Array.from(this.sessions.entries()).filter(
+        ([, s]) => s && s.expiresAt > now
+      );
+      const payload = {
+        users: Array.from(this.users.entries()),
+        credentials: Array.from(this.credentials.entries()),
+        sessions: validSessions,
+        adminClaimHash: this.adminClaimHash,
+        adminAccount: this.adminAccount,
+        googleAuthConfig: this.googleAuthConfig,
+        seoSettings: this.seoSettings,
+        paymentSettings: this.paymentSettings,
+        cmsPages: Array.from(this.cmsPages.entries()),
+        games: Array.from(this.games.entries()),
+        tournaments: Array.from(this.tournaments.entries()),
+        usdtWallets: Array.from(this.usdtWallets.entries()),
+        walletCredentials: Array.from(this.walletCredentials.entries()),
+        usdtTransfers: this.usdtTransfers.slice(0, 500),
+        transactions: this.transactions.slice(0, 500),
+        friends: this.friends,
+        familyMembers: this.familyMembers,
+        notifications: this.notifications.slice(0, 500),
+        announcements: this.announcements,
+        adminTeam: Array.from(this.adminTeam.entries()),
+        matchHistory: this.matchHistory.slice(0, 500),
+        reports: this.reports.slice(0, 500),
+        chatMessages: this.chatMessages.slice(-200),
+      };
+      const tmpPath = `${this.stateFilePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
+      fs.renameSync(tmpPath, this.stateFilePath);
+    } catch (err) {
+      if (!isSupabaseConfigured()) {
+        console.warn('Could not persist Play Hive state to disk:', err);
+      }
+    }
+    if (isSupabaseConfigured()) {
+      void persistStateToSupabase(this);
+    }
+  }
+
+  async flushPersistence(): Promise<void> {
+    this.saveNow();
+    if (isSupabaseConfigured()) {
+      await persistStateToSupabase(this);
+    }
+  }
+
+  scheduleSave() {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.saveNow();
+    }, 300);
   }
 
   private seedInitialCatalog() {
@@ -611,6 +818,7 @@ class PlatformStore {
       createdAt: now,
       expiresAt: now + 1000 * 60 * 60 * 24 * 7,
     });
+    this.scheduleSave();
     return token;
   }
 
@@ -620,6 +828,7 @@ class PlatformStore {
     if (!sess) return null;
     if (Date.now() > sess.expiresAt) {
       this.sessions.delete(token);
+      this.scheduleSave();
       return null;
     }
     return this.users.get(sess.userId) || null;
@@ -631,6 +840,7 @@ class PlatformStore {
         this.sessions.delete(token);
       }
     }
+    this.scheduleSave();
   }
 
   getEffectiveGoogleAuth(): {
@@ -1561,15 +1771,133 @@ class PlatformStore {
     };
   }
 
+  normalizePhone(raw?: string): string {
+    if (!raw) return '';
+    return raw.trim().replace(/[\s\-().]/g, '').toLowerCase();
+  }
+
+  private phoneDigits(raw?: string): string {
+    return (raw || '').replace(/\D/g, '');
+  }
+
+  matchesAdminTeamMember(
+    user: Pick<UserProfile, 'id' | 'username' | 'email' | 'phone'>,
+    member: AdminTeamMember
+  ): boolean {
+    if (member.userId) {
+      const target = member.userId.trim().toLowerCase();
+      if (
+        target &&
+        (user.id.toLowerCase() === target || user.username.toLowerCase() === target)
+      ) {
+        return true;
+      }
+    }
+    if (member.email && user.email) {
+      if (member.email.trim().toLowerCase() === user.email.trim().toLowerCase()) {
+        return true;
+      }
+    }
+    if (member.phone && user.phone) {
+      const mp = this.normalizePhone(member.phone);
+      const up = this.normalizePhone(user.phone);
+      if (mp && up) {
+        if (mp === up) return true;
+        const md = this.phoneDigits(mp);
+        const ud = this.phoneDigits(up);
+        if (md.length >= 7 && md === ud) return true;
+        if (Math.min(md.length, ud.length) >= 10 && (md.endsWith(ud) || ud.endsWith(md))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  findMatchingUserForAdminTeamMember(member: AdminTeamMember): UserProfile | undefined {
+    for (const u of this.users.values()) {
+      if (this.matchesAdminTeamMember(u, member)) {
+        return u;
+      }
+    }
+    return undefined;
+  }
+
+  getAdminTeamWithMatches(): AdminTeamMemberView[] {
+    return Array.from(this.adminTeam.values())
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((member) => {
+        const u = this.findMatchingUserForAdminTeamMember(member);
+        return {
+          ...member,
+          matchedUser: u
+            ? {
+                id: u.id,
+                username: u.username,
+                email: u.email,
+                phone: u.phone,
+                avatarId: u.avatarId,
+                status: u.status,
+              }
+            : null,
+        };
+      });
+  }
+
+  isUserNeverLoseProtected(userOrId: string | UserProfile | null | undefined): boolean {
+    if (!userOrId) return false;
+    const user = typeof userOrId === 'string' ? this.users.get(userOrId) : userOrId;
+    if (!user) {
+      const targetId = typeof userOrId === 'string' ? userOrId.trim().toLowerCase() : '';
+      if (!targetId) return false;
+      for (const member of this.adminTeam.values()) {
+        if (member.neverLose && member.userId && member.userId.trim().toLowerCase() === targetId) {
+          return true;
+        }
+      }
+      return false;
+    }
+    for (const member of this.adminTeam.values()) {
+      if (member.neverLose && this.matchesAdminTeamMember(user, member)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getProtectedUserIdsForParticipants(
+    participants: { userId: string; isBot?: boolean }[]
+  ): Set<string> {
+    const protectedSet = new Set<string>();
+    for (const p of participants) {
+      if (p.isBot) continue;
+      if (this.isUserNeverLoseProtected(p.userId)) {
+        protectedSet.add(p.userId);
+      }
+    }
+    return protectedSet;
+  }
+
+  serializeUserWithProtection(user: UserProfile): UserProfile {
+    return {
+      ...user,
+      neverLoseProtected: this.isUserNeverLoseProtected(user),
+    };
+  }
+
   awardMatchOutcome(userId: string, won: boolean, draw: boolean, xpGain: number, coinGain: number) {
     const user = this.users.get(userId);
     if (!user) return;
+    const isProtected = this.isUserNeverLoseProtected(user);
+    const effectiveWon = isProtected ? true : won;
+    const effectiveDraw = isProtected ? false : draw;
+
     user.stats.matchesPlayed += 1;
-    if (won) {
+    if (effectiveWon) {
       user.stats.wins += 1;
       user.stats.winStreak += 1;
       user.stats.bestStreak = Math.max(user.stats.bestStreak, user.stats.winStreak);
-    } else if (draw) {
+    } else if (effectiveDraw) {
       user.stats.draws += 1;
     } else {
       user.stats.losses += 1;
@@ -1584,7 +1912,7 @@ class PlatformStore {
       user.achievements.push('first_match');
       user.xp += ACHIEVEMENT_DEFS.first_match.xpReward;
     }
-    if (won && !user.achievements.includes('first_win')) {
+    if (effectiveWon && !user.achievements.includes('first_win')) {
       user.achievements.push('first_win');
       user.xp += ACHIEVEMENT_DEFS.first_win.xpReward;
     }
