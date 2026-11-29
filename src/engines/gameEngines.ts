@@ -1,0 +1,821 @@
+import type {
+  LudoPawn,
+  LudoState,
+  LudoTimeMode,
+  SnakeArenaState,
+  SnakeEntity,
+  SnakeFood,
+  TicTacToeState,
+} from '../types/platform';
+
+// ==========================================
+// 1. TIC TAC TOE ENGINE
+// ==========================================
+
+export function createTicTacToeState(playerIds: string[], boardSize: 3 | 4 = 3): TicTacToeState {
+  const symbols: Record<string, 'X' | 'O'> = {};
+  if (playerIds[0]) symbols[playerIds[0]] = 'X';
+  if (playerIds[1]) symbols[playerIds[1]] = 'O';
+
+  return {
+    boardSize,
+    board: Array(boardSize * boardSize).fill(null),
+    turnUserId: playerIds[0] || '',
+    symbols,
+    winningLine: null,
+    isDraw: false,
+    winnerUserId: null,
+    moveCount: 0,
+  };
+}
+
+function getWinLines(size: 3 | 4): number[][] {
+  const lines: number[][] = [];
+  for (let r = 0; r < size; r++) {
+    lines.push(Array.from({ length: size }, (_, c) => r * size + c));
+  }
+  for (let c = 0; c < size; c++) {
+    lines.push(Array.from({ length: size }, (_, r) => r * size + c));
+  }
+  lines.push(Array.from({ length: size }, (_, i) => i * size + i));
+  lines.push(Array.from({ length: size }, (_, i) => i * size + (size - 1 - i)));
+  return lines;
+}
+
+export function applyTicTacToeMove(
+  state: TicTacToeState,
+  userId: string,
+  cellIndex: number,
+  playerIds: string[]
+): { ok: boolean; error?: string; state: TicTacToeState; finished?: boolean } {
+  if (state.winnerUserId || state.isDraw) {
+    return { ok: false, error: 'Match already completed', state };
+  }
+  if (state.turnUserId !== userId) {
+    return { ok: false, error: 'Not your turn', state };
+  }
+  if (!Number.isInteger(cellIndex) || cellIndex < 0 || cellIndex >= state.board.length) {
+    return { ok: false, error: 'Invalid board cell', state };
+  }
+  if (state.board[cellIndex] !== null) {
+    return { ok: false, error: 'Cell is already occupied', state };
+  }
+
+  const symbol = state.symbols[userId];
+  if (!symbol) {
+    return { ok: false, error: 'Player is not assigned a symbol', state };
+  }
+
+  const nextBoard = [...state.board];
+  nextBoard[cellIndex] = symbol;
+  const moveCount = state.moveCount + 1;
+
+  const lines = getWinLines(state.boardSize);
+  let winningLine: number[] | null = null;
+  for (const line of lines) {
+    const first = nextBoard[line[0]];
+    if (first && line.every((idx) => nextBoard[idx] === first)) {
+      winningLine = line;
+      break;
+    }
+  }
+
+  if (winningLine) {
+    return {
+      ok: true,
+      finished: true,
+      state: {
+        ...state,
+        board: nextBoard,
+        moveCount,
+        winningLine,
+        winnerUserId: userId,
+      },
+    };
+  }
+
+  const isDraw = nextBoard.every((cell) => cell !== null);
+  const nextTurnUserId = playerIds.find((id) => id !== userId) || userId;
+
+  return {
+    ok: true,
+    finished: isDraw,
+    state: {
+      ...state,
+      board: nextBoard,
+      moveCount,
+      isDraw,
+      turnUserId: nextTurnUserId,
+    },
+  };
+}
+
+export function pickTicTacToeBotMove(state: TicTacToeState, botId: string): number {
+  const botSymbol = state.symbols[botId] || 'O';
+  const oppSymbol = botSymbol === 'X' ? 'O' : 'X';
+  const emptyIndices = state.board
+    .map((v, i) => (v === null ? i : -1))
+    .filter((i) => i !== -1);
+  if (emptyIndices.length === 0) return -1;
+
+  const lines = getWinLines(state.boardSize);
+  for (const idx of emptyIndices) {
+    const test = [...state.board];
+    test[idx] = botSymbol;
+    if (lines.some((line) => line.every((i) => test[i] === botSymbol))) return idx;
+  }
+  for (const idx of emptyIndices) {
+    const test = [...state.board];
+    test[idx] = oppSymbol;
+    if (lines.some((line) => line.every((i) => test[i] === oppSymbol))) return idx;
+  }
+  const center = Math.floor(state.board.length / 2);
+  if (state.board[center] === null) return center;
+
+  return emptyIndices[Math.floor(Math.random() * emptyIndices.length)];
+}
+
+// ==========================================
+// 2. LUDO ENGINE
+// ==========================================
+
+export const LUDO_COLORS: ('red' | 'green' | 'yellow' | 'blue')[] = ['red', 'green', 'yellow', 'blue'];
+export const LUDO_START_OFFSETS: Record<'red' | 'green' | 'yellow' | 'blue', number> = {
+  red: 0,
+  green: 13,
+  yellow: 26,
+  blue: 39,
+};
+export const LUDO_SAFE_TILES = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+
+export const LUDO_TIME_CONFIGS: Record<
+  LudoTimeMode,
+  { turnSeconds: number; matchMinutes: number | null; starterDeployed: boolean; label: string }
+> = {
+  classic: { turnSeconds: 0, matchMinutes: null, starterDeployed: false, label: 'No Turn Timer' },
+  quick: { turnSeconds: 0, matchMinutes: null, starterDeployed: false, label: 'No Turn Timer' },
+  rush: { turnSeconds: 0, matchMinutes: null, starterDeployed: false, label: 'No Turn Timer' },
+};
+
+export function getLudoGlobalTile(color: 'red' | 'green' | 'yellow' | 'blue', progress: number): number | null {
+  if (progress < 0 || progress > 50) return null;
+  return (LUDO_START_OFFSETS[color] + progress) % 52;
+}
+
+function computeLudoScores(
+  playerOrder: string[],
+  pawns: Record<string, LudoPawn[]>,
+  captureBonuses: Record<string, number>
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const uid of playerOrder) {
+    const list = pawns[uid] || [];
+    const travelPts = list.reduce((sum, p) => {
+      if (p.progress < 0) return sum;
+      if (p.progress === 56) return sum + 106;
+      return sum + p.progress + 1;
+    }, 0);
+    out[uid] = travelPts + (captureBonuses[uid] || 0);
+  }
+  return out;
+}
+
+export function getLudoTeammateId(state: LudoState, userId: string): string | null {
+  if (state.playMode !== 'team' || !state.teams) return null;
+  const myTeam = state.teams[userId];
+  if (!myTeam) return null;
+  return state.playerOrder.find((uid) => uid !== userId && state.teams?.[uid] === myTeam) || null;
+}
+
+export function getLudoControllableOwnerId(state: LudoState, userId: string): string {
+  const ownPawns = state.pawns[userId] || [];
+  if (state.playMode === 'team' && ownPawns.length > 0 && ownPawns.every((p) => p.progress === 56)) {
+    const partnerId = getLudoTeammateId(state, userId);
+    if (partnerId) return partnerId;
+  }
+  return userId;
+}
+
+export function createLudoState(
+  playerIds: string[],
+  playMode: 'solo' | 'team' = 'solo',
+  teamMap?: Record<string, 'A' | 'B'>,
+  timeMode: LudoTimeMode = 'classic'
+): LudoState {
+  const cfg = LUDO_TIME_CONFIGS[timeMode] || LUDO_TIME_CONFIGS.classic;
+  const now = Date.now();
+  let order = playerIds.slice(0, 4);
+  const teams: Record<string, 'A' | 'B'> = {};
+
+  if (playMode === 'team' && order.length === 4) {
+    const teamA = order.filter((uid) => (teamMap?.[uid] || 'A') === 'A');
+    const teamB = order.filter((uid) => teamMap?.[uid] === 'B');
+    let interleaved: string[] = [];
+    if (teamA.length === 2 && teamB.length === 2) {
+      interleaved = [teamA[0], teamB[0], teamA[1], teamB[1]];
+    } else {
+      interleaved = [...order];
+    }
+    order = interleaved;
+    order.forEach((uid, idx) => {
+      teams[uid] = idx % 2 === 0 ? 'A' : 'B';
+    });
+  }
+
+  const colors: Record<string, 'red' | 'green' | 'yellow' | 'blue'> = {};
+  const pawns: Record<string, LudoPawn[]> = {};
+  const missedTurns: Record<string, number> = {};
+  const scores: Record<string, number> = {};
+
+  order.forEach((uid, idx) => {
+    const colorIdx = order.length === 2 ? (idx === 0 ? 0 : 2) : idx;
+    colors[uid] = LUDO_COLORS[colorIdx];
+    pawns[uid] = [
+      { id: 0, progress: -1 },
+      { id: 1, progress: -1 },
+      { id: 2, progress: -1 },
+      { id: 3, progress: -1 },
+    ];
+    missedTurns[uid] = 0;
+    scores[uid] = 0;
+  });
+
+  return {
+    playerOrder: order,
+    colors,
+    pawns,
+    currentTurnIndex: 0,
+    diceValue: null,
+    hasRolled: false,
+    consecutiveSixes: 0,
+    lastEvent:
+      playMode === 'team'
+        ? 'Team Up 2v2 (Red+Yellow vs Green+Blue) — Roll the dice!'
+        : 'Classic Solo — Roll the dice to begin!',
+    lastEventType: 'info',
+    winnerUserId: null,
+    playMode,
+    teams: playMode === 'team' ? teams : undefined,
+    winningTeam: null,
+    timeMode,
+    turnSeconds: cfg.turnSeconds,
+    turnDeadline: now + cfg.turnSeconds * 1000,
+    matchDeadline: null,
+    scores,
+    missedTurns,
+  };
+}
+
+export function getMovableLudoPawnIds(state: LudoState, userId: string, dice: number): number[] {
+  const targetOwnerId = getLudoControllableOwnerId(state, userId);
+  const playerPawns = state.pawns[targetOwnerId] || [];
+  return playerPawns
+    .filter((p) => {
+      if (p.progress === -1) return dice === 6;
+      return p.progress + dice <= 56;
+    })
+    .map((p) => p.id);
+}
+
+export function rollLudoDice(
+  state: LudoState,
+  userId: string
+): { ok: boolean; error?: string; state: LudoState } {
+  if (state.winnerUserId) return { ok: false, error: 'Match completed', state };
+  const currentUserId = state.playerOrder[state.currentTurnIndex];
+  if (currentUserId !== userId) return { ok: false, error: 'Not your turn', state };
+  if (state.hasRolled) return { ok: false, error: 'Dice already rolled this turn', state };
+
+  const now = Date.now();
+  const afterThreeSixes = state.consecutiveSixes >= 3;
+  // Maximum 3 sixes in a row per turn; after 3 sixes, 4th roll is a random 1..5 (never a 4th six)
+  const dice = afterThreeSixes
+    ? Math.floor(Math.random() * 5) + 1
+    : Math.floor(Math.random() * 6) + 1;
+  const consecutiveSixes = dice === 6 ? state.consecutiveSixes + 1 : 0;
+
+  const movable = getMovableLudoPawnIds(state, userId, dice);
+  if (movable.length === 0) {
+    const nextIdx = (state.currentTurnIndex + 1) % state.playerOrder.length;
+    return {
+      ok: true,
+      state: {
+        ...state,
+        diceValue: dice,
+        hasRolled: false,
+        consecutiveSixes: 0,
+        currentTurnIndex: nextIdx,
+        turnDeadline: now + state.turnSeconds * 1000,
+        lastEvent: `Rolled ${dice} — no legal moves available.`,
+        lastEventType: 'roll',
+      },
+    };
+  }
+
+  const targetOwnerId = getLudoControllableOwnerId(state, userId);
+  const assisting = targetOwnerId !== userId;
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      diceValue: dice,
+      hasRolled: true,
+      consecutiveSixes,
+      turnDeadline: now + state.turnSeconds * 1000,
+      lastEvent: assisting
+        ? `Rolled a ${dice}! Assisting partner — choose a highlighted pawn.`
+        : `Rolled a ${dice}! Choose a highlighted pawn.`,
+      lastEventType: 'roll',
+    },
+  };
+}
+
+export function moveLudoPawn(
+  state: LudoState,
+  userId: string,
+  pawnId: number
+): { ok: boolean; error?: string; state: LudoState; finished?: boolean } {
+  if (state.winnerUserId) return { ok: false, error: 'Match completed', state };
+  const currentUserId = state.playerOrder[state.currentTurnIndex];
+  if (currentUserId !== userId) return { ok: false, error: 'Not your turn', state };
+  if (!state.hasRolled || state.diceValue === null) {
+    return { ok: false, error: 'Roll the dice first', state };
+  }
+
+  const dice = state.diceValue;
+  const movable = getMovableLudoPawnIds(state, userId, dice);
+  if (!movable.includes(pawnId)) {
+    return { ok: false, error: 'Selected pawn cannot make that move', state };
+  }
+
+  const targetOwnerId = getLudoControllableOwnerId(state, userId);
+  const now = Date.now();
+  const nextPawns: Record<string, LudoPawn[]> = {};
+  for (const uid of state.playerOrder) {
+    nextPawns[uid] = state.pawns[uid].map((p) => ({ ...p }));
+  }
+
+  const targetPawn = nextPawns[targetOwnerId].find((p) => p.id === pawnId)!;
+  let eventMsg = '';
+  let eventType: LudoState['lastEventType'] = 'move';
+  let captured = false;
+  let reachedGoal = false;
+
+  if (targetPawn.progress === -1) {
+    targetPawn.progress = 0;
+    eventType = 'deploy';
+    eventMsg =
+      targetOwnerId !== userId
+        ? `Deployed partner's pawn #${pawnId + 1} onto the board!`
+        : `Deployed pawn #${pawnId + 1} onto the board!`;
+  } else {
+    targetPawn.progress += dice;
+    if (targetPawn.progress === 56) {
+      reachedGoal = true;
+      eventType = 'home';
+      eventMsg =
+        targetOwnerId !== userId
+          ? `Partner's pawn #${pawnId + 1} reached Home!`
+          : `Pawn #${pawnId + 1} reached Home!`;
+    } else {
+      eventMsg =
+        targetOwnerId !== userId
+          ? `Assisting partner: moved pawn #${pawnId + 1} forward ${dice} spaces.`
+          : `Moved pawn #${pawnId + 1} forward ${dice} spaces.`;
+    }
+  }
+
+  const prevCaptureBonuses: Record<string, number> = {};
+  for (const uid of state.playerOrder) {
+    const base = computeLudoScores([uid], state.pawns, {})[uid] || 0;
+    prevCaptureBonuses[uid] = Math.max(0, (state.scores?.[uid] || 0) - base);
+  }
+
+  const actorColor = state.colors[targetOwnerId];
+  const actorTeam = state.playMode === 'team' ? state.teams?.[targetOwnerId] : undefined;
+  const landedTile = getLudoGlobalTile(actorColor, targetPawn.progress);
+  if (landedTile !== null && !LUDO_SAFE_TILES.has(landedTile)) {
+    for (const oppId of state.playerOrder) {
+      if (oppId === targetOwnerId) continue;
+      if (state.playMode === 'team' && actorTeam && state.teams?.[oppId] === actorTeam) {
+        continue;
+      }
+      const oppColor = state.colors[oppId];
+      for (const oppPawn of nextPawns[oppId]) {
+        const oppTile = getLudoGlobalTile(oppColor, oppPawn.progress);
+        if (oppTile === landedTile) {
+          oppPawn.progress = -1;
+          captured = true;
+          eventType = 'capture';
+          prevCaptureBonuses[userId] = (prevCaptureBonuses[userId] || 0) + 20;
+          eventMsg = `Captured an opponent's pawn on tile ${landedTile + 1}! Bonus roll!`;
+        }
+      }
+    }
+  }
+
+  const nextScores = computeLudoScores(state.playerOrder, nextPawns, prevCaptureBonuses);
+
+  if (state.playMode === 'team' && state.teams) {
+    const activeTeam = state.teams[userId];
+    const teamMembers = state.playerOrder.filter((uid) => state.teams?.[uid] === activeTeam);
+    const teamWon =
+      teamMembers.length >= 2 &&
+      teamMembers.every((uid) => (nextPawns[uid] || []).every((p) => p.progress === 56));
+    if (teamWon) {
+      return {
+        ok: true,
+        finished: true,
+        state: {
+          ...state,
+          pawns: nextPawns,
+          scores: nextScores,
+          hasRolled: false,
+          winnerUserId: userId,
+          winningTeam: activeTeam,
+          lastEvent: `Team ${activeTeam} Victory! All 8 team pawns reached Home!`,
+          lastEventType: 'home',
+        },
+      };
+    }
+  } else {
+    const won = nextPawns[userId].every((p) => p.progress === 56);
+    if (won) {
+      return {
+        ok: true,
+        finished: true,
+        state: {
+          ...state,
+          pawns: nextPawns,
+          scores: nextScores,
+          hasRolled: false,
+          winnerUserId: userId,
+          lastEvent: `Victory! All 4 pawns reached Home!`,
+          lastEventType: 'home',
+        },
+      };
+    }
+  }
+
+  const bonusRoll = dice === 6 || captured || reachedGoal;
+  const nextTurnIndex = bonusRoll
+    ? state.currentTurnIndex
+    : (state.currentTurnIndex + 1) % state.playerOrder.length;
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      pawns: nextPawns,
+      scores: nextScores,
+      hasRolled: false,
+      consecutiveSixes: bonusRoll && dice === 6 ? state.consecutiveSixes : 0,
+      currentTurnIndex: nextTurnIndex,
+      turnDeadline: now + state.turnSeconds * 1000,
+      lastEvent: bonusRoll && dice !== 6 ? `${eventMsg} Bonus roll earned!` : eventMsg,
+      lastEventType: eventType,
+    },
+  };
+}
+
+export function resolveLudoMatchWinnerByScore(state: LudoState): LudoState {
+  if (state.playMode === 'team' && state.teams) {
+    const teamScores = { A: 0, B: 0 };
+    for (const uid of state.playerOrder) {
+      const t = state.teams[uid];
+      if (t) teamScores[t] += state.scores?.[uid] || 0;
+    }
+    const winningTeam: 'A' | 'B' = teamScores.A >= teamScores.B ? 'A' : 'B';
+    const winnerUserId = state.playerOrder.find((uid) => state.teams?.[uid] === winningTeam) || null;
+    return {
+      ...state,
+      hasRolled: false,
+      winnerUserId,
+      winningTeam,
+      lastEvent: `Match decided! Team ${winningTeam} wins on score (${teamScores[winningTeam]} pts).`,
+      lastEventType: 'timeout',
+    };
+  }
+  const sorted = [...state.playerOrder].sort(
+    (a, b) => (state.scores?.[b] || 0) - (state.scores?.[a] || 0)
+  );
+  const winnerUserId = sorted[0] || null;
+  return {
+    ...state,
+    hasRolled: false,
+    winnerUserId,
+    lastEvent: 'Match decided by highest Ludo score.',
+    lastEventType: 'timeout',
+  };
+}
+
+export function handleLudoTurnTimeout(state: LudoState): { state: LudoState; finished?: boolean } {
+  if (state.winnerUserId) return { state };
+  const currentUserId = state.playerOrder[state.currentTurnIndex];
+  const now = Date.now();
+  const nextMissed = { ...(state.missedTurns || {}) };
+  nextMissed[currentUserId] = (nextMissed[currentUserId] || 0) + 1;
+
+  if (state.hasRolled && state.diceValue !== null) {
+    const autoPick = pickLudoBotAction(state, currentUserId);
+    if (autoPick.type === 'move') {
+      const moved = moveLudoPawn({ ...state, missedTurns: nextMissed }, currentUserId, autoPick.pawnId);
+      if (moved.ok) {
+        return {
+          finished: moved.finished,
+          state: {
+            ...moved.state,
+            missedTurns: nextMissed,
+            lastEvent: `Turn timer expired — auto-moved pawn #${autoPick.pawnId + 1}.`,
+            lastEventType: 'timeout',
+          },
+        };
+      }
+    }
+  }
+
+  const nextIdx = (state.currentTurnIndex + 1) % state.playerOrder.length;
+  return {
+    state: {
+      ...state,
+      missedTurns: nextMissed,
+      hasRolled: false,
+      consecutiveSixes: 0,
+      currentTurnIndex: nextIdx,
+      turnDeadline: now + state.turnSeconds * 1000,
+      lastEvent: `Turn timer expired! Turn passed to next player.`,
+      lastEventType: 'timeout',
+    },
+  };
+}
+
+export function pickLudoBotAction(state: LudoState, botId: string): { type: 'roll' } | { type: 'move'; pawnId: number } {
+  if (!state.hasRolled || state.diceValue === null) {
+    return { type: 'roll' };
+  }
+  const targetOwnerId = getLudoControllableOwnerId(state, botId);
+  const movable = getMovableLudoPawnIds(state, botId, state.diceValue);
+  const pawns = state.pawns[targetOwnerId] || [];
+  const scored = movable
+    .map((id) => {
+      const p = pawns.find((x) => x.id === id)!;
+      let priority = p.progress;
+      if (p.progress + state.diceValue! === 56) priority += 200;
+      if (p.progress === -1) priority += 100;
+      return { id, priority };
+    })
+    .sort((a, b) => b.priority - a.priority);
+  return { type: 'move', pawnId: scored[0]?.id ?? movable[0] ?? 0 };
+}
+
+// ==========================================
+// 3. SNAKE ARENA ENGINE
+// ==========================================
+
+const SNAKE_PALETTE = ['#F59E0B', '#38BDF8', '#10B981', '#F43F5E'];
+
+function spawnFood(gridW: number, gridH: number, occupied: Set<string>, golden = false): SnakeFood {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const x = Math.floor(Math.random() * gridW);
+    const y = Math.floor(Math.random() * gridH);
+    if (!occupied.has(`${x},${y}`)) {
+      return {
+        id: `food_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        x,
+        y,
+        value: golden ? 30 : 10,
+        kind: golden ? 'golden' : 'nectar',
+      };
+    }
+  }
+  return {
+    id: `food_${Date.now()}`,
+    x: Math.floor(gridW / 2),
+    y: Math.floor(gridH / 2),
+    value: 10,
+    kind: 'nectar',
+  };
+}
+
+export function createSnakeArenaState(
+  players: { userId: string; username: string }[]
+): SnakeArenaState {
+  const gridWidth = 28;
+  const gridHeight = 20;
+  const spawns: { x: number; y: number; dir: 'RIGHT' | 'LEFT' | 'UP' | 'DOWN' }[] = [
+    { x: 5, y: 5, dir: 'RIGHT' },
+    { x: 22, y: 14, dir: 'LEFT' },
+    { x: 22, y: 5, dir: 'DOWN' },
+    { x: 5, y: 14, dir: 'UP' },
+  ];
+
+  const snakes: Record<string, SnakeEntity> = {};
+  const occupied = new Set<string>();
+
+  players.slice(0, 4).forEach((p, idx) => {
+    const sp = spawns[idx];
+    const body = [
+      { x: sp.x, y: sp.y },
+      {
+        x: sp.dir === 'RIGHT' ? sp.x - 1 : sp.dir === 'LEFT' ? sp.x + 1 : sp.x,
+        y: sp.dir === 'DOWN' ? sp.y - 1 : sp.dir === 'UP' ? sp.y + 1 : sp.y,
+      },
+      {
+        x: sp.dir === 'RIGHT' ? sp.x - 2 : sp.dir === 'LEFT' ? sp.x + 2 : sp.x,
+        y: sp.dir === 'DOWN' ? sp.y - 2 : sp.dir === 'UP' ? sp.y + 2 : sp.y,
+      },
+    ];
+    body.forEach((seg) => occupied.add(`${seg.x},${seg.y}`));
+    snakes[p.userId] = {
+      userId: p.userId,
+      username: p.username,
+      color: SNAKE_PALETTE[idx % SNAKE_PALETTE.length],
+      body,
+      dir: sp.dir,
+      nextDir: sp.dir,
+      alive: true,
+      score: 0,
+      boostEnergy: 100,
+    };
+  });
+
+  const foods: SnakeFood[] = [];
+  for (let i = 0; i < 6; i++) {
+    const f = spawnFood(gridWidth, gridHeight, occupied, i === 0);
+    foods.push(f);
+    occupied.add(`${f.x},${f.y}`);
+  }
+
+  return {
+    gridWidth,
+    gridHeight,
+    snakes,
+    foods,
+    tick: 0,
+    timeLeftSec: 90,
+    winnerUserId: null,
+  };
+}
+
+const OPPOSITE_DIR: Record<string, string> = {
+  UP: 'DOWN',
+  DOWN: 'UP',
+  LEFT: 'RIGHT',
+  RIGHT: 'LEFT',
+};
+
+export function setSnakeDirection(
+  state: SnakeArenaState,
+  userId: string,
+  dir: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'
+): SnakeArenaState {
+  const snake = state.snakes[userId];
+  if (!snake || !snake.alive) return state;
+  if (OPPOSITE_DIR[snake.dir] === dir) return state;
+  return {
+    ...state,
+    snakes: {
+      ...state.snakes,
+      [userId]: {
+        ...snake,
+        nextDir: dir,
+      },
+    },
+  };
+}
+
+export function pickSnakeBotDirection(state: SnakeArenaState, botId: string): 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' {
+  const bot = state.snakes[botId];
+  if (!bot || !bot.alive) return 'RIGHT';
+  const head = bot.body[0];
+  const dirs: ('UP' | 'DOWN' | 'LEFT' | 'RIGHT')[] = ['UP', 'DOWN', 'LEFT', 'RIGHT'];
+  const validDirs = dirs.filter((d) => OPPOSITE_DIR[bot.dir] !== d);
+
+  const occupied = new Set<string>();
+  Object.values(state.snakes).forEach((s) => {
+    if (!s.alive) return;
+    s.body.forEach((b) => occupied.add(`${b.x},${b.y}`));
+  });
+
+  const safeDirs = validDirs.filter((d) => {
+    const nx = head.x + (d === 'RIGHT' ? 1 : d === 'LEFT' ? -1 : 0);
+    const ny = head.y + (d === 'DOWN' ? 1 : d === 'UP' ? -1 : 0);
+    return nx >= 0 && nx < state.gridWidth && ny >= 0 && ny < state.gridHeight && !occupied.has(`${nx},${ny}`);
+  });
+
+  if (safeDirs.length === 0) return bot.dir;
+  const target = state.foods[0];
+  if (!target) return safeDirs[0];
+  safeDirs.sort((a, b) => {
+    const ax = head.x + (a === 'RIGHT' ? 1 : a === 'LEFT' ? -1 : 0);
+    const ay = head.y + (a === 'DOWN' ? 1 : a === 'UP' ? -1 : 0);
+    const bx = head.x + (b === 'RIGHT' ? 1 : b === 'LEFT' ? -1 : 0);
+    const by = head.y + (b === 'DOWN' ? 1 : b === 'UP' ? -1 : 0);
+    const da = Math.abs(ax - target.x) + Math.abs(ay - target.y);
+    const db = Math.abs(bx - target.x) + Math.abs(by - target.y);
+    return da - db;
+  });
+  return safeDirs[0];
+}
+
+export function stepSnakeArenaTick(state: SnakeArenaState): { state: SnakeArenaState; finished: boolean } {
+  if (state.winnerUserId) return { state, finished: true };
+
+  const nextTick = state.tick + 1;
+  const timeLeftSec = Math.max(0, 90 - Math.floor((nextTick * 140) / 1000));
+
+  const nextSnakes: Record<string, SnakeEntity> = {};
+  const nextHeads: Record<string, { x: number; y: number }> = {};
+
+  for (const [uid, s] of Object.entries(state.snakes)) {
+    if (!s.alive) {
+      nextSnakes[uid] = s;
+      continue;
+    }
+    const dir = s.nextDir;
+    const head = s.body[0];
+    const nx = head.x + (dir === 'RIGHT' ? 1 : dir === 'LEFT' ? -1 : 0);
+    const ny = head.y + (dir === 'DOWN' ? 1 : dir === 'UP' ? -1 : 0);
+    nextHeads[uid] = { x: nx, y: ny };
+    nextSnakes[uid] = { ...s, dir };
+  }
+
+  let foods = [...state.foods];
+  const ateFoodIds = new Set<string>();
+
+  for (const [uid, s] of Object.entries(nextSnakes)) {
+    if (!s.alive) continue;
+    const nh = nextHeads[uid];
+    if (nh.x < 0 || nh.x >= state.gridWidth || nh.y < 0 || nh.y >= state.gridHeight) {
+      nextSnakes[uid] = { ...s, alive: false };
+      continue;
+    }
+
+    const foodHit = foods.find((f) => f.x === nh.x && f.y === nh.y && !ateFoodIds.has(f.id));
+    const newBody = [nh, ...s.body];
+    let score = s.score;
+    if (foodHit) {
+      ateFoodIds.add(foodHit.id);
+      score += foodHit.value;
+    } else {
+      newBody.pop();
+    }
+    nextSnakes[uid] = { ...s, body: newBody, score };
+  }
+
+  for (const [uid, s] of Object.entries(nextSnakes)) {
+    if (!s.alive) continue;
+    const head = s.body[0];
+    if (s.body.slice(1).some((seg) => seg.x === head.x && seg.y === head.y)) {
+      nextSnakes[uid] = { ...s, alive: false };
+      continue;
+    }
+    for (const [oppId, opp] of Object.entries(nextSnakes)) {
+      if (oppId === uid || !opp.alive) continue;
+      if (opp.body.some((seg) => seg.x === head.x && seg.y === head.y)) {
+        nextSnakes[uid] = { ...s, alive: false };
+        break;
+      }
+    }
+  }
+
+  foods = foods.filter((f) => !ateFoodIds.has(f.id));
+  const occupied = new Set<string>();
+  Object.values(nextSnakes).forEach((s) => {
+    if (s.alive) s.body.forEach((b) => occupied.add(`${b.x},${b.y}`));
+  });
+  foods.forEach((f) => occupied.add(`${f.x},${f.y}`));
+
+  while (foods.length < 6) {
+    const f = spawnFood(state.gridWidth, state.gridHeight, occupied, Math.random() < 0.2);
+    foods.push(f);
+    occupied.add(`${f.x},${f.y}`);
+  }
+
+  const aliveSnakes = Object.values(nextSnakes).filter((s) => s.alive);
+  const totalSnakes = Object.keys(nextSnakes).length;
+  const finished =
+    timeLeftSec <= 0 || (totalSnakes > 1 ? aliveSnakes.length <= 1 : aliveSnakes.length === 0);
+
+  let winnerUserId: string | null = null;
+  if (finished) {
+    const ranked = Object.values(nextSnakes).sort((a, b) => {
+      if (a.alive !== b.alive) return a.alive ? -1 : 1;
+      return b.score - a.score;
+    });
+    winnerUserId = ranked[0]?.userId || null;
+  }
+
+  return {
+    finished,
+    state: {
+      ...state,
+      snakes: nextSnakes,
+      foods,
+      tick: nextTick,
+      timeLeftSec,
+      winnerUserId,
+    },
+  };
+}

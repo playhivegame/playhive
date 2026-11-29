@@ -1,0 +1,6 @@
+{
+  "name": "Play Hive",
+  "description": "Cross-platform multiplayer arcade platform with Tic Tac Toe, Ludo, Snake Arena, unified room management, global tournaments, CMS, and external game connector.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
