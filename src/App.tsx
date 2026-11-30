@@ -3,7 +3,9 @@ import {
   Activity,
   BarChart3,
   Bell,
+  Check,
   CheckCheck,
+  Clock,
   CreditCard,
   Eye,
   EyeOff,
@@ -192,6 +194,7 @@ export default function App() {
   const [roomChat, setRoomChat] = useState<ChatMessage[]>([]);
   const [familyGroupId, setFamilyGroupId] = useState<string | null>(null);
   const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
+  const [pendingFamilyInvites, setPendingFamilyInvites] = useState<FamilyMember[]>([]);
   const [familyChat, setFamilyChat] = useState<ChatMessage[]>([]);
   const [cosmetics, setCosmetics] = useState<
     {
@@ -261,6 +264,8 @@ export default function App() {
   const [adminUnreadCount, setAdminUnreadCount] = useState(0);
   const [notifPanelOpen, setNotifPanelOpen] = useState(false);
   const [notifTab, setNotifTab] = useState<'user' | 'admin'>('user');
+  const [selectedNotification, setSelectedNotification] = useState<UserNotificationItem | null>(null);
+  const [notifFamilyBusy, setNotifFamilyBusy] = useState(false);
   const [liveAdminStats, setLiveAdminStats] = useState<{
     liveActiveUsers: number;
     liveConnectedUserIds: string[];
@@ -477,12 +482,39 @@ export default function App() {
         const d = await res.json();
         setFamilyGroupId(d.familyGroupId || null);
         setFamilyMembers(d.members || []);
+        setPendingFamilyInvites(d.pendingInvites || []);
         setFamilyChat(d.chatMessages || []);
       }
     } catch {
       // ignore
     }
   }, []);
+
+  const respondToFamilyInvite = useCallback(
+    async (memberId: string, action: 'accept' | 'decline') => {
+      if (!token) return;
+      const res = await fetch('/api/family/respond', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberId, action }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json.error || 'Could not respond to family invitation');
+        return;
+      }
+      if (json.familyGroupId) setFamilyGroupId(json.familyGroupId);
+      setFamilyMembers(json.members || []);
+      setPendingFamilyInvites(json.pendingInvites || []);
+      fetchFamilyData(token);
+      showToast(
+        action === 'accept'
+          ? 'Family Zone invitation accepted! You are now connected.'
+          : 'Family Zone invitation declined.'
+      );
+    },
+    [token, fetchFamilyData, showToast]
+  );
 
   const fetchNotifications = useCallback(async (authToken: string) => {
     try {
@@ -830,6 +862,9 @@ export default function App() {
           } else if (event === 'family:updated') {
             if (payload?.familyGroupId) setFamilyGroupId(payload.familyGroupId);
             setFamilyMembers(payload?.members || []);
+            if (Array.isArray(payload?.pendingInvites)) {
+              setPendingFamilyInvites(payload.pendingInvites);
+            }
           } else if (event === 'catalog:updated') {
             setGames(payload || []);
           } else if (event === 'tournaments:updated') {
@@ -872,6 +907,9 @@ export default function App() {
               if (token) {
                 fetchMyPayments(token);
                 fetchMyWallet(token);
+                if (notif.category === 'friend' || notif.meta?.kind === 'family_invite') {
+                  fetchFamilyData(token);
+                }
               }
             }
             showToast(`${notif.title}: ${notif.message}`);
@@ -1168,12 +1206,14 @@ export default function App() {
     setActiveRoom(null);
     setFamilyGroupId(null);
     setFamilyMembers([]);
+    setPendingFamilyInvites([]);
     setFamilyChat([]);
     setUserNotifications([]);
     setAdminNotifications([]);
     setUserUnreadCount(0);
     setAdminUnreadCount(0);
     setNotifPanelOpen(false);
+    setSelectedNotification(null);
     setAdminSidebarOpen(false);
     setMyTransactions([]);
     setUsdtWallet(null);
@@ -1788,19 +1828,41 @@ export default function App() {
             )}
 
             {user ? (
-              <button
-                type="button"
-                onClick={() => setView(user.role === 'admin' ? 'admin' : 'profile')}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#101F42] border border-slate-200 dark:border-white/10 hover:border-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <AvatarBadge
-                  avatarId={user.avatarId}
-                  frameId={user.equippedFrame}
-                  username={user.username}
-                  size="sm"
-                />
-                <span className="text-xs font-semibold max-w-[100px] truncate">{user.username}</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                {user.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setView('admin')}
+                    className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      view === 'admin'
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-100 dark:bg-[#101F42] border-slate-200 dark:border-white/10 text-amber-500 dark:text-amber-300 hover:border-amber-400'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Admin</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setView('profile')}
+                  title="View Profile Details"
+                  aria-label="View Profile Details"
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    view === 'profile'
+                      ? 'bg-amber-500/15 border-amber-400 text-slate-900 dark:text-white'
+                      : 'bg-slate-100 dark:bg-[#101F42] border-slate-200 dark:border-white/10 hover:border-amber-400'
+                  }`}
+                >
+                  <AvatarBadge
+                    avatarId={user.avatarId}
+                    frameId={user.equippedFrame}
+                    username={user.username}
+                    size="sm"
+                  />
+                  <span className="text-xs font-semibold max-w-[100px] truncate">{user.username}</span>
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -1905,6 +1967,8 @@ export default function App() {
                         <div
                           key={n.id}
                           onClick={async () => {
+                            setNotifPanelOpen(false);
+                            setSelectedNotification({ ...n, isRead: true });
                             if (!n.isRead) {
                               const res = await fetch(`/api/notifications/${encodeURIComponent(n.id)}/read`, {
                                 method: 'POST',
@@ -1917,10 +1981,6 @@ export default function App() {
                                 setUserUnreadCount(Number(d.userUnreadCount || 0));
                                 setAdminUnreadCount(Number(d.adminUnreadCount || 0));
                               }
-                            }
-                            if (n.targetView) {
-                              setView(n.targetView);
-                              setNotifPanelOpen(false);
                             }
                           }}
                           className={`p-3.5 text-xs flex items-start justify-between gap-2.5 cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-white/5 ${
@@ -2718,7 +2778,16 @@ export default function App() {
           <>
             {user ? (
               <div className="space-y-4">
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 flex justify-end">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 flex flex-wrap items-center justify-end gap-2">
+                  {user.role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => setView('admin')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs font-semibold text-amber-500 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" /> Open Admin Console
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleLogout}
@@ -2733,6 +2802,7 @@ export default function App() {
                   achievements={achievements}
                   familyGroupId={familyGroupId}
                   familyMembers={familyMembers}
+                  pendingFamilyInvites={pendingFamilyInvites}
                   familyChat={familyChat}
                   activeRoomCode={activeRoom?.code}
                   paymentConfig={paymentConfig}
@@ -2951,8 +3021,14 @@ export default function App() {
                     }
                     if (json.familyGroupId) setFamilyGroupId(json.familyGroupId);
                     setFamilyMembers(json.members || []);
-                    showToast(`${json.member?.name || 'Family member'} added to Family Zone!`);
+                    if (Array.isArray(json.pendingInvites)) setPendingFamilyInvites(json.pendingInvites);
+                    showToast(
+                      json.pendingAcceptance
+                        ? `Family Zone invite sent to ${json.member?.name || 'member'}! Waiting for acceptance.`
+                        : `${json.member?.name || 'Family member'} added to Family Zone!`
+                    );
                   }}
+                  onRespondFamilyInvite={respondToFamilyInvite}
                   onRemoveFamilyMember={async (memberId) => {
                     if (!token) return;
                     const res = await fetch(`/api/family/members/${encodeURIComponent(memberId)}`, {
@@ -2965,6 +3041,7 @@ export default function App() {
                       return;
                     }
                     setFamilyMembers(json.members || []);
+                    if (Array.isArray(json.pendingInvites)) setPendingFamilyInvites(json.pendingInvites);
                     showToast('Removed from Family Zone');
                   }}
                   onSendFamilyChat={(text) => {
@@ -3027,6 +3104,7 @@ export default function App() {
                 onUserUpdated={setUser}
                 onGoogleAuthUpdated={setGoogleAuthStatus}
                 onPaymentConfigUpdated={setPaymentConfig}
+                onOpenProfile={() => setView('profile')}
                 onRequireAuth={() => setAuthModalOpen(true)}
                 onToast={showToast}
               />
@@ -4151,6 +4229,198 @@ export default function App() {
                 </div>
               )}
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* FULL NOTIFICATION DETAILS MODAL */}
+      {selectedNotification && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/15 p-6 space-y-4 shadow-2xl my-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                  {selectedNotification.category === 'announcement' ? (
+                    <Megaphone className="w-5 h-5" />
+                  ) : (
+                    <Bell className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                    <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                      {selectedNotification.category}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        selectedNotification.priority === 'alert'
+                          ? 'bg-rose-500/15 text-rose-400'
+                          : selectedNotification.priority === 'important'
+                          ? 'bg-amber-500/15 text-amber-400'
+                          : 'bg-sky-500/15 text-sky-400'
+                      }`}
+                    >
+                      {selectedNotification.priority}
+                    </span>
+                  </div>
+                  <h3 className="text-base font-display font-bold text-slate-900 dark:text-white break-words">
+                    {selectedNotification.title}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedNotification(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                aria-label="Close notification details"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+              {selectedNotification.message}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5" />
+                {new Date(selectedNotification.createdAt).toLocaleString()}
+              </span>
+              {selectedNotification.createdByName && (
+                <span>
+                  From: <strong className="text-slate-800 dark:text-white">{selectedNotification.createdByName}</strong>
+                </span>
+              )}
+            </div>
+
+            {selectedNotification.meta && Object.keys(selectedNotification.meta).length > 0 && (
+              <div className="p-3 rounded-xl bg-slate-100/70 dark:bg-[#071127] border border-slate-200 dark:border-white/10 space-y-1 text-xs">
+                {Boolean(selectedNotification.meta.relationship) && (
+                  <div className="text-slate-600 dark:text-slate-300">
+                    Relationship: <strong className="text-amber-400">{String(selectedNotification.meta.relationship)}</strong>
+                  </div>
+                )}
+                {Boolean(selectedNotification.meta.fromUsername) && (
+                  <div className="text-slate-600 dark:text-slate-300">
+                    Invited By: <strong className="text-slate-900 dark:text-white">{String(selectedNotification.meta.fromUsername)}</strong>
+                  </div>
+                )}
+                {Boolean(selectedNotification.meta.chain) && (
+                  <div className="text-slate-600 dark:text-slate-300">
+                    Chain: <strong className="font-mono">{String(selectedNotification.meta.chain)}</strong>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Inline Family Invitation Accept / Decline */}
+            {selectedNotification.meta?.kind === 'family_invite' &&
+              typeof selectedNotification.meta?.familyMemberId === 'string' && (() => {
+                const famId = String(selectedNotification.meta?.familyMemberId);
+                const stillPending = pendingFamilyInvites.some((inv) => inv.id === famId);
+                return (
+                  <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/30 flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs font-semibold text-amber-500 dark:text-amber-300">
+                      {stillPending
+                        ? 'Respond to this Family Zone invitation:'
+                        : 'This invitation has been responded to.'}
+                    </span>
+                    {stillPending && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={notifFamilyBusy}
+                          onClick={async () => {
+                            setNotifFamilyBusy(true);
+                            try {
+                              await respondToFamilyInvite(famId, 'accept');
+                              setSelectedNotification(null);
+                              setView('profile');
+                            } finally {
+                              setNotifFamilyBusy(false);
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Accept
+                        </button>
+                        <button
+                          type="button"
+                          disabled={notifFamilyBusy}
+                          onClick={async () => {
+                            setNotifFamilyBusy(true);
+                            try {
+                              await respondToFamilyInvite(famId, 'decline');
+                              setSelectedNotification(null);
+                            } finally {
+                              setNotifFamilyBusy(false);
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-rose-400 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" /> Decline
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-white/10">
+              <div className="flex items-center gap-2">
+                {token &&
+                  user &&
+                  (selectedNotification.audience === 'admin' ||
+                    selectedNotification.recipientUserId === user.id) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await fetch(
+                          `/api/notifications/${encodeURIComponent(selectedNotification.id)}`,
+                          {
+                            method: 'DELETE',
+                            headers: { Authorization: `Bearer ${token}` },
+                          }
+                        );
+                        if (res.ok) {
+                          const d = await res.json();
+                          setUserNotifications(d.userNotifications || []);
+                          setAdminNotifications(d.adminNotifications || []);
+                          setUserUnreadCount(Number(d.userUnreadCount || 0));
+                          setAdminUnreadCount(Number(d.adminUnreadCount || 0));
+                          setSelectedNotification(null);
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete
+                    </button>
+                  )}
+              </div>
+              <div className="flex items-center gap-2">
+                {selectedNotification.targetView && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedNotification.targetView;
+                      setSelectedNotification(null);
+                      if (target) setView(target);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+                  >
+                    Open {selectedNotification.targetView === 'profile' ? 'Profile & Family Zone' : selectedNotification.targetView}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedNotification(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:border-amber-400 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

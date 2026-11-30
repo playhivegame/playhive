@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  createLudoState,
   createSnakeArenaState,
   createTicTacToeState,
+  moveLudoPawn,
+  pickLudoBotAction,
   pickTicTacToeBotMove,
+  rollLudoDice,
   setSnakeDirection,
   stepSnakeArenaTick,
 } from '../src/engines/gameEngines.ts';
 import { applyOfflineMatchOutcome } from '../src/utils/offlineStorage.ts';
 import { store } from '../server/store.ts';
-import type { AdminTeamMember, UserProfile } from '../src/types/platform.ts';
+import type { AdminTeamMember, FamilyMember, UserProfile } from '../src/types/platform.ts';
 
 function makeTestUser(overrides: Partial<UserProfile> = {}): UserProfile {
   return {
@@ -39,6 +43,7 @@ function makeTestUser(overrides: Partial<UserProfile> = {}): UserProfile {
 
 const createdUserIds: string[] = [];
 const createdTeamIds: string[] = [];
+const createdFamilyIds: string[] = [];
 
 afterEach(() => {
   for (const id of createdUserIds.splice(0)) {
@@ -46,6 +51,10 @@ afterEach(() => {
   }
   for (const id of createdTeamIds.splice(0)) {
     store.adminTeam.delete(id);
+  }
+  if (createdFamilyIds.length > 0) {
+    const idSet = new Set(createdFamilyIds.splice(0));
+    store.familyMembers = store.familyMembers.filter((m) => !idSet.has(m.id));
   }
 });
 
@@ -170,5 +179,87 @@ describe('Admin Team Never-Lose protection', () => {
     const afterRegularLoss = applyOfflineMatchOutcome(offlineRegular, 'loss');
     expect(afterRegularLoss.stats.wins).toBe(0);
     expect(afterRegularLoss.stats.losses).toBe(1);
+  });
+
+  it('allows guests/opponents and bots to capture protected Ludo pawns realistically on non-safe tiles', () => {
+    const state = createLudoState(['admin_vip', 'guest_1'], 'solo', undefined, 'classic');
+    // admin_vip is red (offset 0): progress 29 -> global tile 29 (not safe)
+    // guest_1 is yellow (offset 26): progress 2 -> global tile 28
+    state.pawns.admin_vip[0] = { id: 0, progress: 29 };
+    state.pawns.guest_1[0] = { id: 0, progress: 2 };
+    state.currentTurnIndex = 1;
+    state.hasRolled = true;
+    state.diceValue = 1;
+
+    const moveRes = moveLudoPawn(state, 'guest_1', 0, {
+      protectedUserIds: new Set(['admin_vip']),
+    });
+    expect(moveRes.ok).toBe(true);
+    expect(moveRes.state.pawns.admin_vip[0].progress).toBe(-1);
+    expect(moveRes.state.lastEventType).toBe('capture');
+    expect(moveRes.state.scores.guest_1).toBe(24);
+
+    // Also verify bots still pick capturing move mid-game against protected players
+    const botPick = pickLudoBotAction(state, 'guest_1', new Set(['admin_vip']));
+    expect(botPick).toEqual({ type: 'move', pawnId: 0 });
+  });
+
+  it('does not force a Turn-1 six for protected players before opponents leave the yard', () => {
+    const base = createLudoState(['admin_vip', 'guest_1'], 'solo', undefined, 'classic');
+    const seen = new Set<number>();
+    for (let i = 0; i < 40; i++) {
+      const rolled = rollLudoDice(base, 'admin_vip', {
+        protectedUserIds: new Set(['admin_vip']),
+      });
+      expect(rolled.ok).toBe(true);
+      if (rolled.state.diceValue) seen.add(rolled.state.diceValue);
+    }
+    // Natural rolls should include values other than 6
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  it('keeps Family Zone invites pending until accepted and then connects both users mutually', () => {
+    const alice = makeTestUser({ id: 'usr_fam_alice', username: 'AliceFam', email: 'alice@fam.dev' });
+    const bob = makeTestUser({ id: 'usr_fam_bob', username: 'BobFam', email: 'bob@fam.dev' });
+    store.users.set(alice.id, alice);
+    store.users.set(bob.id, bob);
+    createdUserIds.push(alice.id, bob.id);
+
+    const groupId = store.getOrCreateFamilyGroupId(alice.id);
+    const invite: FamilyMember = {
+      id: 'fam_test_invite_1',
+      familyGroupId: groupId,
+      ownerUserId: alice.id,
+      memberUserId: bob.id,
+      name: bob.username,
+      relationship: 'Sibling',
+      contactOrHandle: bob.email || bob.username,
+      avatarId: bob.avatarId,
+      isRegistered: true,
+      status: 'pending',
+      addedAt: Date.now(),
+    };
+    store.familyMembers.push(invite);
+    createdFamilyIds.push(invite.id);
+
+    // Before acceptance: Bob has 1 incoming pendingInvite and 0 accepted members
+    const bobBefore = store.getFamilyMembersForUser(bob.id);
+    expect(bobBefore.members).toHaveLength(0);
+    expect(bobBefore.pendingInvites.map((i) => i.id)).toContain(invite.id);
+
+    // Alice sees pending invite status
+    const aliceBefore = store.getFamilyMembersForUser(alice.id);
+    expect(aliceBefore.members).toHaveLength(1);
+    expect(aliceBefore.members[0].status).toBe('pending');
+
+    // Accept invite
+    invite.status = 'accepted';
+    bob.familyGroupId = invite.familyGroupId;
+
+    const bobAfter = store.getFamilyMembersForUser(bob.id);
+    const aliceAfter = store.getFamilyMembersForUser(alice.id);
+    expect(bobAfter.pendingInvites).toHaveLength(0);
+    expect(bobAfter.members.map((m) => m.name)).toContain('AliceFam');
+    expect(aliceAfter.members.map((m) => m.name)).toContain('BobFam');
   });
 });

@@ -545,6 +545,7 @@ export async function loadStateFromSupabase(
         contactOrHandle: row.contact_or_handle || '',
         avatarId: row.avatar_id || 'bee_ace',
         isRegistered: Boolean(row.is_registered),
+        status: row.status === 'pending' ? 'pending' : 'accepted',
         addedAt: fromIso(row.added_at),
       };
     });
@@ -992,6 +993,7 @@ export async function persistStateToSupabase(store: SyncableStoreState): Promise
         contact_or_handle: m.contactOrHandle || '',
         avatar_id: m.avatarId || 'bee_ace',
         is_registered: Boolean(m.isRegistered),
+        status: m.status === 'pending' ? 'pending' : 'accepted',
         added_at: toIso(m.addedAt) || new Date().toISOString(),
       }));
     await upsertInChunks(client, 'family_members', familyRows, 'id');

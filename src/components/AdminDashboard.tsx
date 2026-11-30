@@ -163,6 +163,7 @@ interface Props {
   onUserUpdated: (user: UserProfile) => void;
   onGoogleAuthUpdated?: (status: GoogleAuthPublicStatus) => void;
   onPaymentConfigUpdated?: (config: PublicPaymentConfig) => void;
+  onOpenProfile?: () => void;
   onRequireAuth: () => void;
   onToast: (msg: string) => void;
 }
@@ -176,6 +177,7 @@ export const AdminDashboard: React.FC<Props> = ({
   onUserUpdated,
   onGoogleAuthUpdated,
   onPaymentConfigUpdated,
+  onOpenProfile,
   onRequireAuth,
   onToast,
 }) => {
@@ -264,6 +266,14 @@ export const AdminDashboard: React.FC<Props> = ({
   const [showAdminWalletPwd, setShowAdminWalletPwd] = useState(false);
   const [walletActionBusy, setWalletActionBusy] = useState(false);
   const [copiedAdminAddress, setCopiedAdminAddress] = useState(false);
+  const [withdrawChain, setWithdrawChain] = useState<UsdtChainId>('TRC20');
+  const [withdrawLabel, setWithdrawLabel] = useState('Binance');
+  const [withdrawAddress, setWithdrawAddress] = useState('');
+  const [withdrawAmt, setWithdrawAmt] = useState('');
+  const [withdrawTxHash, setWithdrawTxHash] = useState('');
+  const [withdrawNote, setWithdrawNote] = useState('');
+  const [withdrawPwd, setWithdrawPwd] = useState('');
+  const [showWithdrawPwd, setShowWithdrawPwd] = useState(false);
 
   // Admin Team Management State
   const [teamUserId, setTeamUserId] = useState('');
@@ -309,6 +319,7 @@ export const AdminDashboard: React.FC<Props> = ({
         }
         if (json.paymentSettings && !paymentDraftInitialized) {
           setPaymentDraft(json.paymentSettings);
+          setWithdrawChain(json.paymentSettings.activeChain);
           setPaymentDraftInitialized(true);
         }
         if (json.cmsPages.length > 0 && !json.cmsPages.some((p) => p.id === selectedPageId)) {
@@ -510,11 +521,20 @@ export const AdminDashboard: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-xs font-semibold text-emerald-500 dark:text-emerald-300">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             <span>{liveActiveUsersCount} Live Active</span>
           </div>
+          {onOpenProfile && (
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium hover:border-amber-400 cursor-pointer"
+            >
+              <UserCheck className="w-3.5 h-3.5 text-amber-400" /> My Profile
+            </button>
+          )}
           <button
             type="button"
             onClick={loadOverview}
@@ -2965,6 +2985,204 @@ export const AdminDashboard: React.FC<Props> = ({
                         </form>
                       </div>
 
+                      {/* Withdraw Treasury USDT to External Wallet / Exchange */}
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!data.adminWallet?.hasWalletPassword) {
+                            onToast('Set the Admin Treasury Wallet Password above first.');
+                            return;
+                          }
+                          const amt = Number(withdrawAmt);
+                          if (!withdrawAddress.trim()) {
+                            onToast('Enter your external wallet or exchange USDT address');
+                            return;
+                          }
+                          if (!Number.isFinite(amt) || amt < 0.01) {
+                            onToast('Enter a valid withdrawal amount (minimum 0.01 USDT)');
+                            return;
+                          }
+                          if (amt > data.adminWallet.balanceUsdt) {
+                            onToast(
+                              `Insufficient Treasury balance (${data.adminWallet.balanceUsdt.toFixed(2)} USDT available)`
+                            );
+                            return;
+                          }
+                          if (!withdrawPwd.trim()) {
+                            onToast('Enter Admin Treasury Wallet Password');
+                            return;
+                          }
+                          setWalletActionBusy(true);
+                          try {
+                            const res = await apiCall(
+                              '/api/admin/wallet/withdraw',
+                              'POST',
+                              {
+                                chain: withdrawChain,
+                                destinationLabel: withdrawLabel.trim() || 'External Wallet / Exchange',
+                                destinationAddress: withdrawAddress.trim(),
+                                amountUsdt: amt,
+                                txHash: withdrawTxHash.trim() || undefined,
+                                note: withdrawNote.trim() || undefined,
+                                walletPassword: withdrawPwd,
+                              },
+                              `Withdrew ${amt.toFixed(2)} USDT (${withdrawChain}) to ${withdrawLabel.trim() || 'External Wallet'}`
+                            );
+                            if (res) {
+                              setWithdrawAddress('');
+                              setWithdrawAmt('');
+                              setWithdrawTxHash('');
+                              setWithdrawNote('');
+                              setWithdrawPwd('');
+                            }
+                          } finally {
+                            setWalletActionBusy(false);
+                          }
+                        }}
+                        className="p-4 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-amber-500/30 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <Wallet className="w-4 h-4 text-amber-400" />
+                              Withdraw Treasury USDT to External Wallet / Exchange
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Cash out Admin Treasury USDT to Binance, OKX, Bybit, Trust Wallet, MetaMask, or any self-custody wallet.
+                            </p>
+                          </div>
+                          <div className="text-xs font-mono font-bold text-emerald-400">
+                            Available: {data.adminWallet.balanceUsdt.toFixed(2)} USDT
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-slate-400 mr-1">Destination preset:</span>
+                          {['Binance', 'OKX', 'Bybit', 'Trust Wallet', 'MetaMask', 'Cold Wallet'].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setWithdrawLabel(preset)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                                withdrawLabel === preset
+                                  ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                  : 'bg-white dark:bg-[#0D1A38] text-slate-500 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-amber-400'
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <select
+                            aria-label="Withdrawal Network Chain"
+                            value={withdrawChain}
+                            onChange={(e) => setWithdrawChain(e.target.value as UsdtChainId)}
+                            className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-900 dark:text-white"
+                          >
+                            {(data.supportedChains || []).length > 0 ? (
+                              (data.supportedChains || []).map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.networkLabel}
+                                </option>
+                              ))
+                            ) : (
+                              <>
+                                <option value="TRC20">Tron (TRC20)</option>
+                                <option value="ERC20">Ethereum (ERC20)</option>
+                                <option value="BEP20">BNB Smart Chain (BEP20)</option>
+                                <option value="POLYGON">Polygon (POS)</option>
+                                <option value="ARBITRUM">Arbitrum One</option>
+                                <option value="SOL">Solana (SPL)</option>
+                                <option value="TON">TON Network</option>
+                              </>
+                            )}
+                          </select>
+                          <input
+                            value={withdrawLabel}
+                            onChange={(e) => setWithdrawLabel(e.target.value)}
+                            placeholder="Wallet / Exchange Name (e.g. Binance)"
+                            className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white"
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={withdrawAmt}
+                              onChange={(e) => setWithdrawAmt(e.target.value)}
+                              placeholder="Amount (USDT)"
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setWithdrawAmt(String(data.adminWallet?.balanceUsdt ?? 0))}
+                              className="px-2.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 font-bold text-[11px] shrink-0 cursor-pointer"
+                            >
+                              Max
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            value={withdrawAddress}
+                            onChange={(e) => setWithdrawAddress(e.target.value)}
+                            placeholder={`External ${withdrawChain} Deposit Address (${
+                              data.supportedChains?.find((c) => c.id === withdrawChain)?.addressHint ||
+                              'Paste wallet address'
+                            })`}
+                            className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
+                          />
+                          <input
+                            value={withdrawTxHash}
+                            onChange={(e) => setWithdrawTxHash(e.target.value)}
+                            placeholder="Optional Settlement TxHash (for Explorer audit)"
+                            className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            value={withdrawNote}
+                            onChange={(e) => setWithdrawNote(e.target.value)}
+                            placeholder="Optional withdrawal memo / reference"
+                            className="sm:col-span-2 px-3 py-2 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white"
+                          />
+                          <div className="relative">
+                            <input
+                              type={showWithdrawPwd ? 'text' : 'password'}
+                              value={withdrawPwd}
+                              onChange={(e) => setWithdrawPwd(e.target.value)}
+                              placeholder="Treasury Wallet Password *"
+                              className="w-full px-3 py-2 pr-8 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowWithdrawPwd((v) => !v)}
+                              aria-label={showWithdrawPwd ? 'Hide password' : 'Show password'}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
+                            >
+                              {showWithdrawPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={
+                            walletActionBusy ||
+                            !data.adminWallet.hasWalletPassword ||
+                            data.adminWallet.balanceUsdt <= 0
+                          }
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          <ArrowUpRight className="w-4 h-4" />
+                          Verify Treasury Password &amp; Withdraw USDT
+                        </button>
+                      </form>
+
                       {/* Pending External USDT Wallet Deposits */}
                       {(() => {
                         const pendingDeposits = (data.walletTransfers || []).filter(
@@ -3127,12 +3345,34 @@ export const AdminDashboard: React.FC<Props> = ({
                                     <div className="font-semibold text-slate-900 dark:text-white truncate">
                                       {t.fromUsername} → {t.toUsername}
                                     </div>
-                                    <div className="text-slate-400 truncate">
-                                      {t.type} · {t.networkLabel}
+                                    <div className="text-slate-400 truncate flex items-center gap-1.5">
+                                      <span>
+                                        {t.type === 'admin_withdraw' ? 'External Withdraw' : t.type} · {t.networkLabel}
+                                      </span>
+                                      {t.explorerUrl && (
+                                        <a
+                                          href={t.explorerUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-0.5 text-sky-400 hover:underline"
+                                        >
+                                          Tx <ExternalLink className="w-2.5 h-2.5" />
+                                        </a>
+                                      )}
                                     </div>
+                                    {t.type === 'admin_withdraw' && t.toAddress && (
+                                      <div className="font-mono text-[10px] text-slate-400 truncate">
+                                        To: {t.toAddress}
+                                      </div>
+                                    )}
                                   </div>
                                   <div className="text-right shrink-0">
-                                    <div className="font-mono font-bold text-emerald-400">
+                                    <div
+                                      className={`font-mono font-bold ${
+                                        t.type === 'admin_withdraw' ? 'text-amber-400' : 'text-emerald-400'
+                                      }`}
+                                    >
+                                      {t.type === 'admin_withdraw' ? '-' : ''}
                                       {t.amountUsdt.toFixed(2)} USDT
                                     </div>
                                     <span

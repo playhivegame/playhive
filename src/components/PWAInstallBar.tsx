@@ -109,14 +109,15 @@ export const PWAInstallBar: React.FC = () => {
               </ol>
             ) : isAndroid ? (
               <ol className="mt-4 space-y-2 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside">
-                <li>Tap the <strong>⋮</strong> menu in the top-right corner of Chrome.</li>
-                <li>Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.</li>
-                <li>Confirm <strong>Install</strong> to add Play Hive to your Android launcher.</li>
+                <li>Open Play Hive in <strong>Chrome</strong> or <strong>Samsung Internet</strong> (not an in-app browser like WhatsApp/Facebook).</li>
+                <li>Tap the <strong>⋮</strong> or <strong>≡</strong> menu button in your browser toolbar.</li>
+                <li>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>, then confirm <strong>Add / Install</strong>.</li>
+                <li>Launch <strong>Play Hive</strong> directly from your home screen icon.</li>
               </ol>
             ) : (
               <ol className="mt-4 space-y-2 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside">
-                <li>Click the <strong>Install</strong> icon in your browser’s address bar (or browser menu).</li>
-                <li>Choose <strong>Install Play Hive</strong> to add it to your Desktop or Android launcher.</li>
+                <li>Click the <strong>Install</strong> icon in your browser’s address bar (or open the browser <strong>⋮</strong> menu).</li>
+                <li>Choose <strong>Install Play Hive</strong> or <strong>Add to Home screen</strong> to launch in app mode.</li>
               </ol>
             )}
 

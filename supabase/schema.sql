@@ -372,8 +372,11 @@ create table if not exists public.family_members (
   contact_or_handle text not null default '',
   avatar_id text not null default 'bee_ace',
   is_registered boolean not null default false,
+  status text not null default 'accepted' check (status in ('pending', 'accepted')),
   added_at timestamptz not null default now()
 );
+
+alter table public.family_members add column if not exists status text not null default 'accepted';
 
 create table if not exists public.notifications (
   id text primary key default gen_random_uuid()::text,
@@ -503,7 +506,7 @@ create table if not exists public.wallet_credentials (
 
 create table if not exists public.usdt_transfers (
   id text primary key default gen_random_uuid()::text,
-  transfer_type text not null check (transfer_type in ('p2p_send', 'purchase_auto', 'deposit_external', 'admin_send', 'treasury_topup', 'match_entry', 'match_prize', 'match_refund')),
+  transfer_type text not null check (transfer_type in ('p2p_send', 'purchase_auto', 'deposit_external', 'admin_send', 'admin_withdraw', 'treasury_topup', 'match_entry', 'match_prize', 'match_refund')),
   chain text not null check (chain in ('TRC20', 'ERC20', 'BEP20', 'POLYGON', 'ARBITRUM', 'SOL', 'TON')),
   network_label text not null,
   currency text not null default 'USDT' check (currency = 'USDT'),
@@ -538,7 +541,7 @@ do $$
 begin
   alter table public.usdt_transfers drop constraint if exists usdt_transfers_transfer_type_check;
   alter table public.usdt_transfers add constraint usdt_transfers_transfer_type_check
-    check (transfer_type in ('p2p_send', 'purchase_auto', 'deposit_external', 'admin_send', 'treasury_topup', 'match_entry', 'match_prize', 'match_refund'));
+    check (transfer_type in ('p2p_send', 'purchase_auto', 'deposit_external', 'admin_send', 'admin_withdraw', 'treasury_topup', 'match_entry', 'match_prize', 'match_refund'));
 exception when others then null;
 end $$;
 

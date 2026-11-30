@@ -2057,33 +2057,98 @@ class PlatformStore {
     const user = this.users.get(userId);
     if (user?.familyGroupId) return user.familyGroupId;
     const existing = this.familyMembers.find(
-      (m) => m.ownerUserId === userId || m.memberUserId === userId
+      (m) =>
+        m.status !== 'pending' &&
+        (m.ownerUserId === userId || m.memberUserId === userId)
     );
     const gid = existing?.familyGroupId || `fam_${userId}`;
     if (user) user.familyGroupId = gid;
     return gid;
   }
 
-  getFamilyMembersForUser(userId: string): { familyGroupId: string; members: FamilyMember[] } {
+  getFamilyMembersForUser(userId: string): {
+    familyGroupId: string;
+    members: FamilyMember[];
+    pendingInvites: FamilyMember[];
+  } {
     const familyGroupId = this.getOrCreateFamilyGroupId(userId);
-    const members = this.familyMembers
-      .filter((m) => m.familyGroupId === familyGroupId)
-      .map((m) => {
-        if (m.memberUserId) {
-          const linked = this.users.get(m.memberUserId);
-          if (linked) {
-            return {
-              ...m,
-              name: linked.username,
-              avatarId: linked.avatarId,
-              isRegistered: true,
-              onlineStatus: linked.onlineStatus,
-            };
-          }
+    const seenPeerIds = new Set<string>();
+    const members: FamilyMember[] = [];
+
+    for (const m of this.familyMembers) {
+      const isPending = m.status === 'pending';
+      if (isPending) {
+        // Outgoing pending invitation sent by this user
+        if (m.ownerUserId === userId) {
+          const linked = m.memberUserId ? this.users.get(m.memberUserId) : undefined;
+          members.push({
+            ...m,
+            status: 'pending',
+            name: linked ? linked.username : m.name,
+            avatarId: linked ? linked.avatarId : m.avatarId,
+            isRegistered: Boolean(linked || m.isRegistered),
+            onlineStatus: linked?.onlineStatus,
+          });
         }
-        return m;
+        continue;
+      }
+
+      if (m.familyGroupId !== familyGroupId) continue;
+
+      if (m.memberUserId === userId && m.ownerUserId !== userId) {
+        const owner = this.users.get(m.ownerUserId);
+        if (owner && !seenPeerIds.has(owner.id)) {
+          seenPeerIds.add(owner.id);
+          members.push({
+            ...m,
+            status: 'accepted',
+            memberUserId: owner.id,
+            name: owner.username,
+            avatarId: owner.avatarId,
+            contactOrHandle: owner.email || owner.id,
+            isRegistered: true,
+            onlineStatus: owner.onlineStatus,
+          });
+        }
+        continue;
+      }
+
+      if (m.memberUserId) {
+        if (seenPeerIds.has(m.memberUserId)) continue;
+        seenPeerIds.add(m.memberUserId);
+        const linked = this.users.get(m.memberUserId);
+        if (linked) {
+          members.push({
+            ...m,
+            status: 'accepted',
+            name: linked.username,
+            avatarId: linked.avatarId,
+            isRegistered: true,
+            onlineStatus: linked.onlineStatus,
+          });
+          continue;
+        }
+      }
+
+      members.push({ ...m, status: 'accepted' });
+    }
+
+    const pendingInvites = this.familyMembers
+      .filter((m) => m.status === 'pending' && m.memberUserId === userId)
+      .map((m) => {
+        const inviter = this.users.get(m.ownerUserId);
+        return {
+          ...m,
+          status: 'pending' as const,
+          name: inviter ? inviter.username : m.name,
+          avatarId: inviter ? inviter.avatarId : m.avatarId,
+          contactOrHandle: inviter?.email || inviter?.id || m.contactOrHandle,
+          isRegistered: true,
+          onlineStatus: inviter?.onlineStatus,
+        };
       });
-    return { familyGroupId, members };
+
+    return { familyGroupId, members, pendingInvites };
   }
 }
 

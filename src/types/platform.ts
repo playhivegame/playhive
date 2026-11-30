@@ -346,6 +346,7 @@ export interface FamilyMember {
   contactOrHandle: string;
   avatarId: string;
   isRegistered: boolean;
+  status?: 'pending' | 'accepted';
   onlineStatus?: 'online' | 'in_lobby' | 'in_match' | 'offline';
   addedAt: number;
 }
@@ -520,6 +521,7 @@ export type UsdtTransferType =
   | 'purchase_auto'
   | 'deposit_external'
   | 'admin_send'
+  | 'admin_withdraw'
   | 'treasury_topup'
   | 'match_entry'
   | 'match_prize'

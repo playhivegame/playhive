@@ -356,14 +356,27 @@ export function rollLudoDice(
   if (options?.protectedUserIds?.has(userId) && !afterThreeSixes) {
     const targetOwnerId = getLudoControllableOwnerId(state, userId);
     const pawns = state.pawns[targetOwnerId] || [];
+    const ownHomeCount = pawns.filter((p) => p.progress === 56).length;
+    const otherPawnsList = state.playerOrder
+      .filter((uid) => uid !== userId && !options.protectedUserIds?.has(uid))
+      .map((uid) => state.pawns[uid] || []);
+    const anyOpponentActive = otherPawnsList.some((list) => list.some((p) => p.progress >= 0));
+    const oppMaxHomeCount = otherPawnsList.reduce(
+      (max, list) => Math.max(max, list.filter((p) => p.progress === 56).length),
+      0
+    );
+
     const exactHomeRoll = [1, 2, 3, 4, 5, 6].find((d) =>
       pawns.some((p) => p.progress >= 0 && p.progress + d === 56)
     );
-    if (exactHomeRoll !== undefined) {
+    const opponentPressing = oppMaxHomeCount >= 2 && oppMaxHomeCount >= ownHomeCount;
+
+    if (exactHomeRoll !== undefined && (opponentPressing || Math.random() < 0.65)) {
       dice = exactHomeRoll;
-    } else if (pawns.every((p) => p.progress === -1)) {
+    } else if (pawns.every((p) => p.progress === -1) && anyOpponentActive && Math.random() < 0.55) {
+      // Allow opponents to draw 6s naturally first; assist once opponents are already active
       dice = 6;
-    } else if (getMovableLudoPawnIds(state, userId, dice).length === 0) {
+    } else if (opponentPressing && getMovableLudoPawnIds(state, userId, dice).length === 0) {
       const legalDice = [6, 5, 4, 3, 2, 1].filter(
         (d) => getMovableLudoPawnIds(state, userId, d).length > 0
       );
@@ -491,9 +504,6 @@ export function moveLudoPawn(
     for (const oppId of state.playerOrder) {
       if (oppId === targetOwnerId) continue;
       if (state.playMode === 'team' && actorTeam && state.teams?.[oppId] === actorTeam) {
-        continue;
-      }
-      if (options?.protectedUserIds?.has(oppId) && !options.protectedUserIds.has(userId)) {
         continue;
       }
       const oppColor = state.colors[oppId];
@@ -746,20 +756,6 @@ export function pickLudoBotAction(
         }
       }
       if (p.progress === -1) priority += 100;
-
-      if (hasProtectedOpponent && protectedUserIds) {
-        const landedTile = getLudoGlobalTile(botColor, nextProg);
-        if (landedTile !== null && !LUDO_SAFE_TILES.has(landedTile)) {
-          const hitsProtected = state.playerOrder.some((uid) => {
-            if (!protectedUserIds.has(uid)) return false;
-            const oppColor = state.colors[uid];
-            return (state.pawns[uid] || []).some(
-              (op) => getLudoGlobalTile(oppColor, op.progress) === landedTile
-            );
-          });
-          if (hitsProtected) priority -= 500;
-        }
-      }
       return { id, priority };
     })
     .sort((a, b) => b.priority - a.priority);

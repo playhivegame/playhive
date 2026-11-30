@@ -16,11 +16,22 @@ const INSTALLED_STORAGE_KEY = 'playhive_pwa_installed';
 
 function checkIsStandalone(): boolean {
   if (typeof window === 'undefined') return false;
-  return (
-    window.matchMedia('(display-mode: standalone)').matches ||
-    (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
-    window.__playhivePWAInstalled === true
-  );
+  try {
+    const isStandaloneMedia =
+      typeof window.matchMedia === 'function' &&
+      (window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: minimal-ui)').matches);
+    return (
+      isStandaloneMedia ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
+      window.__playhivePWAInstalled === true
+    );
+  } catch {
+    return (
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
+      window.__playhivePWAInstalled === true
+    );
+  }
 }
 
 export function usePWAInstall() {

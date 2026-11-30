@@ -1293,6 +1293,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             userGroupId === familyGroupId ||
             store.familyMembers.some(
               (m) =>
+                m.status !== 'pending' &&
                 m.familyGroupId === familyGroupId &&
                 (m.ownerUserId === currentUser.id || m.memberUserId === currentUser.id)
             );
@@ -1316,7 +1317,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
           const familyGroupId = channel.slice('family:'.length);
           const targetUserIds = new Set<string>([currentUser.id]);
           for (const m of store.familyMembers) {
-            if (m.familyGroupId === familyGroupId) {
+            if (m.familyGroupId === familyGroupId && m.status !== 'pending') {
               targetUserIds.add(m.ownerUserId);
               if (m.memberUserId) targetUserIds.add(m.memberUserId);
             }

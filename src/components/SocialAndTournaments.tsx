@@ -5,6 +5,7 @@ import {
   Award,
   Check,
   CheckCircle2,
+  Clock,
   Coins,
   Copy,
   CreditCard,
@@ -30,6 +31,7 @@ import {
   UserPlus,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import type {
@@ -882,6 +884,7 @@ interface ProfileViewProps {
   achievements: Record<string, { title: string; description: string; xpReward: number }>;
   familyGroupId: string | null;
   familyMembers: FamilyMember[];
+  pendingFamilyInvites?: FamilyMember[];
   familyChat: ChatMessage[];
   activeRoomCode?: string;
   paymentConfig?: PublicPaymentConfig | null;
@@ -924,6 +927,7 @@ interface ProfileViewProps {
     name: string;
     relationship: FamilyRelationship;
   }) => Promise<void>;
+  onRespondFamilyInvite?: (memberId: string, action: 'accept' | 'decline') => Promise<void>;
   onRemoveFamilyMember: (memberId: string) => Promise<void>;
   onSendFamilyChat: (text: string) => void;
   onInviteFamilyMember: (member: FamilyMember) => void;
@@ -949,6 +953,7 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
   achievements,
   familyGroupId,
   familyMembers,
+  pendingFamilyInvites = [],
   familyChat,
   activeRoomCode,
   paymentConfig,
@@ -967,6 +972,7 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
   onSubmitCryptoPayment,
   onVerifyCryptoOnChain,
   onAddFamilyMember,
+  onRespondFamilyInvite,
   onRemoveFamilyMember,
   onSendFamilyChat,
   onInviteFamilyMember,
@@ -1024,6 +1030,7 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
   const [famRel, setFamRel] = useState<FamilyRelationship>('Sibling');
   const [famChatText, setFamChatText] = useState('');
   const [famBusy, setFamBusy] = useState(false);
+  const [famRespondBusyId, setFamRespondBusyId] = useState<string | null>(null);
 
   const xpIntoLevel = user.xp % 250;
   const pct = Math.min(100, Math.round((xpIntoLevel / 250) * 100));
@@ -2281,14 +2288,92 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left 7 cols: Add Member, Members Roster, External Share */}
+          {/* Left 7 cols: Pending Invites, Add Member, Members Roster, External Share */}
           <div className="lg:col-span-7 space-y-5">
+            {pendingFamilyInvites.length > 0 && (
+              <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-400/35 space-y-3">
+                <div className="text-xs font-bold text-amber-500 dark:text-amber-300 flex items-center gap-1.5">
+                  <Clock className="w-4 h-4" />
+                  Incoming Family Zone Invitations ({pendingFamilyInvites.length})
+                </div>
+                <div className="space-y-2">
+                  {pendingFamilyInvites.map((inv) => {
+                    const isBusy = famRespondBusyId === inv.id;
+                    return (
+                      <div
+                        key={inv.id}
+                        className="p-3 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <AvatarBadge
+                            avatarId={inv.avatarId}
+                            frameId="frame_honeycomb"
+                            username={inv.name}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {inv.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Invited you as <span className="text-amber-400 font-semibold">{inv.relationship}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isBusy || !onRespondFamilyInvite}
+                            onClick={async () => {
+                              if (!onRespondFamilyInvite) return;
+                              setFamRespondBusyId(inv.id);
+                              try {
+                                await onRespondFamilyInvite(inv.id, 'accept');
+                              } finally {
+                                setFamRespondBusyId(null);
+                              }
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Accept
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || !onRespondFamilyInvite}
+                            onClick={async () => {
+                              if (!onRespondFamilyInvite) return;
+                              setFamRespondBusyId(inv.id);
+                              try {
+                                await onRespondFamilyInvite(inv.id, 'decline');
+                              } finally {
+                                setFamRespondBusyId(null);
+                              }
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-rose-400 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            Decline
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <form
               onSubmit={handleAddFamily}
               className="p-4 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 space-y-3"
             >
-              <div className="text-xs font-bold text-slate-800 dark:text-white">
-                Add Family Member
+              <div>
+                <div className="text-xs font-bold text-slate-800 dark:text-white">
+                  Invite / Add Family Member
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Registered Play Hive members receive a real-time notification and join your circle once they accept.
+                </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
@@ -2323,7 +2408,11 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
                 className="min-h-[40px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" />
-                {famBusy ? 'Adding...' : 'Add to Family Zone'}
+                {famBusy
+                  ? 'Sending...'
+                  : famIdentifier.trim()
+                  ? 'Send Family Invite'
+                  : 'Add to Family Zone'}
               </button>
             </form>
 
@@ -2331,57 +2420,69 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
             <div className="space-y-2.5">
               {familyMembers.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                  No family members added yet. Add a Play Hive relative or contact above!
+                  No family members connected yet. Send a Family Zone invite above!
                 </p>
               ) : (
-                familyMembers.map((m) => (
-                  <div
-                    key={m.id}
-                    className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <AvatarBadge
-                        avatarId={m.avatarId}
-                        frameId="frame_honeycomb"
-                        username={m.name}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                          {m.name}{' '}
-                          <span className="text-xs font-semibold text-amber-500">
-                            ({m.relationship})
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {m.isRegistered
-                            ? `Registered · ${m.onlineStatus?.replace('_', ' ') || 'online'}`
-                            : `Contact: ${m.contactOrHandle}`}
+                familyMembers.map((m) => {
+                  const isPending = m.status === 'pending';
+                  return (
+                    <div
+                      key={m.id}
+                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <AvatarBadge
+                          avatarId={m.avatarId}
+                          frameId="frame_honeycomb"
+                          username={m.name}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 dark:text-white truncate flex flex-wrap items-center gap-1.5">
+                            <span>{m.name}</span>
+                            <span className="text-xs font-semibold text-amber-500">
+                              ({m.relationship})
+                            </span>
+                            {isPending && (
+                              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-[10px] font-bold text-amber-400 uppercase">
+                                Pending Acceptance
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {isPending
+                              ? 'Invitation sent · waiting for acceptance'
+                              : m.isRegistered
+                              ? `Connected · ${m.onlineStatus?.replace('_', ' ') || 'online'}`
+                              : `Contact: ${m.contactOrHandle}`}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onInviteFamilyMember(m)}
-                        className="min-h-[34px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Gamepad2 className="w-3.5 h-3.5" />
-                        Invite
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveFamilyMember(m.id)}
-                        className="p-2 rounded-lg text-slate-400 hover:text-rose-400 cursor-pointer"
-                        title={`Remove ${m.name}`}
-                        aria-label={`Remove ${m.name}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!isPending && (
+                          <button
+                            type="button"
+                            onClick={() => onInviteFamilyMember(m)}
+                            className="min-h-[34px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Gamepad2 className="w-3.5 h-3.5" />
+                            Invite
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onRemoveFamilyMember(m.id)}
+                          className="p-2 rounded-lg text-slate-400 hover:text-rose-400 cursor-pointer"
+                          title={isPending ? `Cancel invite to ${m.name}` : `Remove ${m.name}`}
+                          aria-label={isPending ? `Cancel invite to ${m.name}` : `Remove ${m.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 

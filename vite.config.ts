@@ -7,18 +7,15 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    build: {
+      target: ['es2019', 'chrome80', 'safari13.1', 'firefox78'],
+      cssTarget: ['chrome80', 'safari13.1'],
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'assets/aistudio/*.png',
-        ],
         manifest: {
           id: '/',
           name: 'Play Hive — Cross-Platform Multiplayer Arcade',
@@ -27,6 +24,9 @@ export default defineConfig(() => {
           theme_color: '#071127',
           background_color: '#071127',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui', 'browser'],
+          prefer_related_applications: false,
+          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [
@@ -56,7 +56,9 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/WhatsApp_*'],
+          globIgnores: ['**/assets/aistudio/WhatsApp_*', '**/assets/aistudio/check_*'],
+          ignoreURLParametersMatching: [/.*/],
+          navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
           runtimeCaching: [
             {

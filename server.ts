@@ -64,7 +64,10 @@ import {
   createSnakeArenaState,
   createTicTacToeState,
 } from './server/games/engines.ts';
-import { verifyUsdtTransactionOnChain } from './server/blockchainVerifier.ts';
+import {
+  buildExplorerTxUrl,
+  verifyUsdtTransactionOnChain,
+} from './server/blockchainVerifier.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -2783,10 +2786,10 @@ app.post('/api/social/invite-to-play', requireAuth, (req, res) => {
 
 app.get('/api/family', requireAuth, (req, res) => {
   const user = (req as express.Request & { authUser: UserProfile }).authUser;
-  const { familyGroupId, members } = store.getFamilyMembersForUser(user.id);
+  const { familyGroupId, members, pendingInvites } = store.getFamilyMembersForUser(user.id);
   const channel = `family:${familyGroupId}`;
   const chatMessages = store.chatMessages.filter((m) => m.channel === channel).slice(-60);
-  res.json({ familyGroupId, channel, members, chatMessages });
+  res.json({ familyGroupId, channel, members, pendingInvites, chatMessages });
 });
 
 app.post('/api/family/members', requireAuth, (req, res) => {
@@ -2799,36 +2802,43 @@ app.post('/api/family/members', requireAuth, (req, res) => {
   ) as FamilyRelationship;
 
   if (!identifier && !customName) {
-    res.status(400).json({ error: 'Enter a family member name, email, or Play Hive User ID' });
+    res.status(400).json({ error: 'Enter a family member name, email, phone, or Play Hive User ID' });
     return;
   }
 
   const familyGroupId = store.getOrCreateFamilyGroupId(user.id);
   const norm = identifier.toLowerCase();
+  const normPhone = identifier ? store.normalizePhone(identifier) : '';
   const matchedUser =
     Array.from(store.users.values()).find(
       (u) =>
         u.id !== user.id &&
         (u.id.toLowerCase() === norm ||
           u.username.toLowerCase() === norm ||
-          (u.email && u.email.toLowerCase() === norm))
+          (u.email && u.email.toLowerCase() === norm) ||
+          (normPhone && u.phone && store.normalizePhone(u.phone) === normPhone))
     ) || null;
 
   const duplicate = store.familyMembers.find(
     (m) =>
-      m.familyGroupId === familyGroupId &&
-      ((matchedUser && m.memberUserId === matchedUser.id) ||
+      (m.familyGroupId === familyGroupId ||
+        (matchedUser &&
+          ((m.ownerUserId === user.id && m.memberUserId === matchedUser.id) ||
+            (m.ownerUserId === matchedUser.id && m.memberUserId === user.id)))) &&
+      ((matchedUser && (m.memberUserId === matchedUser.id || m.ownerUserId === matchedUser.id)) ||
         (identifier && m.contactOrHandle.toLowerCase() === norm))
   );
   if (duplicate) {
-    res.status(409).json({ error: 'This family member is already in your Family Zone' });
+    res.status(409).json({
+      error:
+        duplicate.status === 'pending'
+          ? 'A Family Zone invitation is already pending with this member'
+          : 'This family member is already in your Family Zone',
+    });
     return;
   }
 
-  if (matchedUser) {
-    matchedUser.familyGroupId = familyGroupId;
-  }
-
+  const isRegistered = Boolean(matchedUser);
   const member: FamilyMember = {
     id: `fam_${crypto.randomBytes(5).toString('hex')}`,
     familyGroupId,
@@ -2838,49 +2848,144 @@ app.post('/api/family/members', requireAuth, (req, res) => {
     relationship,
     contactOrHandle: identifier || customName,
     avatarId: matchedUser?.avatarId || 'bee_ace',
-    isRegistered: Boolean(matchedUser),
+    isRegistered,
+    status: isRegistered ? 'pending' : 'accepted',
     onlineStatus: matchedUser?.onlineStatus,
     addedAt: Date.now(),
   };
 
   store.familyMembers.push(member);
+  store.scheduleSave();
+
   if (matchedUser) {
     broadcastToUser(matchedUser.id, 'family:updated', store.getFamilyMembersForUser(matchedUser.id));
     pushUserNotification({
       recipientUserId: matchedUser.id,
       category: 'friend',
-      priority: 'info',
-      title: 'Added to Family Zone',
-      message: `${user.username} added you as ${relationship} in their Family Zone.`,
+      priority: 'important',
+      title: 'Family Zone Invitation',
+      message: `${user.username} invited you to join their Family Zone as ${relationship}. Accept the invitation to connect.`,
+      createdByName: user.username,
+      targetView: 'profile',
+      meta: {
+        kind: 'family_invite',
+        familyMemberId: member.id,
+        fromUserId: user.id,
+        fromUsername: user.username,
+        relationship,
+      },
+    });
+  }
+  const updated = store.getFamilyMembersForUser(user.id);
+  res.json({ ok: true, pendingAcceptance: isRegistered, member, ...updated });
+});
+
+app.post('/api/family/respond', requireAuth, (req, res) => {
+  const user = (req as express.Request & { authUser: UserProfile }).authUser;
+  const memberId = String(req.body?.memberId || '').trim();
+  const action = req.body?.action === 'accept' ? 'accept' : req.body?.action === 'decline' ? 'decline' : '';
+  if (!memberId || !action) {
+    res.status(400).json({ error: 'Valid invitation ID and action (accept or decline) required' });
+    return;
+  }
+
+  const idx = store.familyMembers.findIndex(
+    (m) => m.id === memberId && m.memberUserId === user.id && m.status === 'pending'
+  );
+  if (idx === -1) {
+    res.status(404).json({ error: 'Family invitation not found or already handled' });
+    return;
+  }
+
+  const invite = store.familyMembers[idx];
+  const inviter = store.users.get(invite.ownerUserId);
+
+  if (action === 'decline') {
+    store.familyMembers.splice(idx, 1);
+    store.scheduleSave();
+    if (inviter) {
+      broadcastToUser(inviter.id, 'family:updated', store.getFamilyMembersForUser(inviter.id));
+      pushUserNotification({
+        recipientUserId: inviter.id,
+        category: 'friend',
+        priority: 'info',
+        title: 'Family Invitation Declined',
+        message: `${user.username} declined your Family Zone invitation.`,
+        targetView: 'profile',
+      });
+    }
+    const updated = store.getFamilyMembersForUser(user.id);
+    res.json({ ok: true, action: 'decline', ...updated });
+    return;
+  }
+
+  // Accept: unify into the inviter's Family Circle so both users become connected family members
+  const prevGroupId = user.familyGroupId;
+  invite.status = 'accepted';
+  user.familyGroupId = invite.familyGroupId;
+  if (inviter && !inviter.familyGroupId) {
+    inviter.familyGroupId = invite.familyGroupId;
+  }
+
+  if (prevGroupId && prevGroupId !== invite.familyGroupId) {
+    for (const m of store.familyMembers) {
+      if (m.familyGroupId === prevGroupId && m.status !== 'pending') {
+        m.familyGroupId = invite.familyGroupId;
+        if (m.memberUserId) {
+          const peer = store.users.get(m.memberUserId);
+          if (peer) peer.familyGroupId = invite.familyGroupId;
+        }
+      }
+    }
+  }
+
+  store.scheduleSave();
+  if (inviter) {
+    broadcastToUser(inviter.id, 'family:updated', store.getFamilyMembersForUser(inviter.id));
+    pushUserNotification({
+      recipientUserId: inviter.id,
+      category: 'friend',
+      priority: 'important',
+      title: 'Family Invitation Accepted',
+      message: `${user.username} accepted your Family Zone invitation. You are now connected as family members!`,
+      createdByName: user.username,
       targetView: 'profile',
     });
   }
   const updated = store.getFamilyMembersForUser(user.id);
-  res.json({ ok: true, member, ...updated });
+  res.json({ ok: true, action: 'accept', member: invite, ...updated });
 });
 
 app.delete('/api/family/members/:id', requireAuth, (req, res) => {
   const user = (req as express.Request & { authUser: UserProfile }).authUser;
   const familyGroupId = store.getOrCreateFamilyGroupId(user.id);
   const idx = store.familyMembers.findIndex(
-    (m) => m.id === req.params.id && m.familyGroupId === familyGroupId
+    (m) =>
+      m.id === req.params.id &&
+      (m.familyGroupId === familyGroupId || m.ownerUserId === user.id || m.memberUserId === user.id)
   );
   if (idx === -1) {
     res.status(404).json({ error: 'Family member not found' });
     return;
   }
   const [removed] = store.familyMembers.splice(idx, 1);
-  if (removed.memberUserId) {
-    const linked = store.users.get(removed.memberUserId);
+  const peerId = removed.memberUserId === user.id ? removed.ownerUserId : removed.memberUserId;
+  if (peerId) {
+    const linked = store.users.get(peerId);
     if (linked && linked.familyGroupId === familyGroupId) {
-      linked.familyGroupId = undefined;
+      const stillInGroup = store.familyMembers.some(
+        (m) =>
+          m.status !== 'pending' &&
+          m.familyGroupId === familyGroupId &&
+          (m.ownerUserId === peerId || m.memberUserId === peerId)
+      );
+      if (!stillInGroup) {
+        linked.familyGroupId = undefined;
+      }
     }
-    broadcastToUser(
-      removed.memberUserId,
-      'family:updated',
-      store.getFamilyMembersForUser(removed.memberUserId)
-    );
+    broadcastToUser(peerId, 'family:updated', store.getFamilyMembersForUser(peerId));
   }
+  store.scheduleSave();
   const updated = store.getFamilyMembersForUser(user.id);
   res.json({ ok: true, ...updated });
 });
@@ -4479,6 +4584,120 @@ app.post('/api/admin/wallet/send', requireAdmin, paymentRateLimit, (req, res) =>
   });
 
   res.json({ ok: true, adminWallet: treasury, recipientWallet, transfer });
+});
+
+function isValidChainAddress(chain: UsdtChainId, addr: string): boolean {
+  const trimmed = addr.trim();
+  switch (chain) {
+    case 'TRC20':
+      return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trimmed);
+    case 'ERC20':
+    case 'BEP20':
+    case 'POLYGON':
+    case 'ARBITRUM':
+      return /^0x[0-9a-fA-F]{40}$/.test(trimmed);
+    case 'SOL':
+      return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(trimmed);
+    case 'TON':
+      return /^(EQ|UQ)[A-Za-z0-9_-]{46}$/.test(trimmed);
+    default:
+      return trimmed.length >= 16;
+  }
+}
+
+app.post('/api/admin/wallet/withdraw', requireAdmin, paymentRateLimit, (req, res) => {
+  const adminUser = (req as express.Request & { authUser: UserProfile }).authUser;
+  if (!requireWalletPassword(ADMIN_TREASURY_ID, req.body?.walletPassword, res)) {
+    return;
+  }
+
+  const rawChain = String(req.body?.chain || store.paymentSettings.activeChain).trim().toUpperCase() as UsdtChainId;
+  const validChains: UsdtChainId[] = ['TRC20', 'ERC20', 'BEP20', 'POLYGON', 'ARBITRUM', 'SOL', 'TON'];
+  if (!validChains.includes(rawChain)) {
+    res.status(400).json({ error: 'Select a valid USDT network chain' });
+    return;
+  }
+
+  const destinationAddress = String(req.body?.destinationAddress || '').trim();
+  const destinationLabel =
+    String(req.body?.destinationLabel || 'External Wallet / Exchange').trim().slice(0, 48) ||
+    'External Wallet / Exchange';
+  const rawAmount = Number(req.body?.amountUsdt);
+  const amountUsdt = Number.isFinite(rawAmount) ? roundUsdt(rawAmount) : 0;
+  const providedTxHash = String(req.body?.txHash || '').trim().slice(0, 128);
+  const note = String(req.body?.note || `Treasury withdrawal to ${destinationLabel}`)
+    .trim()
+    .slice(0, 140);
+
+  if (!destinationAddress || !isValidChainAddress(rawChain, destinationAddress)) {
+    const meta = getChainMeta(rawChain);
+    res.status(400).json({
+      error: `Invalid ${meta.networkLabel} address. Format: ${meta.addressHint}`,
+    });
+    return;
+  }
+  if (!Number.isFinite(amountUsdt) || amountUsdt < 0.01 || amountUsdt > 1000000) {
+    res.status(400).json({ error: 'Enter a valid withdrawal amount (minimum 0.01 USDT)' });
+    return;
+  }
+
+  const treasury = store.getAdminTreasuryWallet();
+  if (treasury.balanceUsdt < amountUsdt) {
+    res.status(400).json({
+      error: `Admin Treasury balance insufficient (${treasury.balanceUsdt.toFixed(2)} USDT available).`,
+    });
+    return;
+  }
+
+  const meta = getChainMeta(rawChain);
+  const fromChainAddress = treasury.chainAddresses?.[rawChain] || treasury.address;
+  const txHash =
+    providedTxHash ||
+    `wdr_${rawChain.toLowerCase()}_${crypto.randomBytes(12).toString('hex')}`;
+  const hasRealTxHash = Boolean(providedTxHash && !providedTxHash.startsWith('wdr_'));
+
+  treasury.balanceUsdt = roundUsdt(treasury.balanceUsdt - amountUsdt);
+  treasury.totalSentUsdt = roundUsdt(treasury.totalSentUsdt + amountUsdt);
+  treasury.updatedAt = Date.now();
+
+  const transfer: UsdtTransferRecord = {
+    id: `utx_${crypto.randomBytes(6).toString('hex')}`,
+    type: 'admin_withdraw',
+    chain: rawChain,
+    networkLabel: meta.networkLabel,
+    currency: 'USDT',
+    amountUsdt,
+    fromOwnerId: ADMIN_TREASURY_ID,
+    fromUsername: treasury.ownerUsername,
+    fromAddress: fromChainAddress,
+    toOwnerId: 'external_exchange',
+    toUsername: destinationLabel,
+    toAddress: destinationAddress,
+    txHash,
+    note,
+    status: 'completed',
+    createdAt: Date.now(),
+    reviewedBy: adminUser.id,
+    reviewedAt: Date.now(),
+    explorerUrl: hasRealTxHash ? buildExplorerTxUrl(rawChain, providedTxHash) : undefined,
+    verificationMessage: hasRealTxHash
+      ? `Admin withdrawal recorded with external ${meta.networkLabel} settlement hash.`
+      : `Treasury balance debited for payout to ${destinationLabel}.`,
+  };
+  store.usdtTransfers.unshift(transfer);
+  if (store.usdtTransfers.length > 500) store.usdtTransfers.length = 500;
+
+  emitWalletUpdate(ADMIN_TREASURY_ID);
+  pushAdminNotification({
+    category: 'system',
+    priority: 'important',
+    title: `Admin Withdrawal -${amountUsdt.toFixed(2)} USDT`,
+    message: `${adminUser.username} withdrew ${amountUsdt.toFixed(2)} USDT (${meta.networkLabel}) to ${destinationLabel} (${destinationAddress.slice(0, 10)}...${destinationAddress.slice(-6)}).`,
+    targetView: 'admin',
+  });
+  store.scheduleSave();
+
+  res.json({ ok: true, adminWallet: treasury, transfer });
 });
 
 app.post('/api/admin/wallet/deposits/:id/verify-onchain', requireAdmin, async (req, res) => {
