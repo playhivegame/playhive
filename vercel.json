@@ -4,9 +4,9 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/$1" },
+    { "source": "/api/(.*)", "destination": "https://playhive-server.onrender.com/api/$1" },
     {
-      "source": "/((?!assets/|manifest\\.webmanifest$|sw\\.js$|registerSW\\.js$|workbox-.*|.*\\.(?:png|jpg|jpeg|svg|ico|js|css|json|webmanifest)$).*)",
+      "source": "/((?!api/|assets/|manifest\\.webmanifest$|sw\\.js$|registerSW\\.js$|workbox-.*|.*\\.(?:png|jpg|jpeg|svg|ico|js|css|json|webmanifest)$).*)",
       "destination": "/index.html"
     }
   ],

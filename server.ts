@@ -814,6 +814,24 @@ function resolveAllowedOrigin(rawOrigin: string, req: express.Request): string {
   const fallbackOrigin =
     appEnvUrl && /^https?:\/\//i.test(appEnvUrl) ? new URL(appEnvUrl).origin : `${reqProto}://${reqHost}`;
 
+  const extraAllowedOrigins = new Set(
+    [
+      appEnvUrl,
+      process.env.RENDER_EXTERNAL_URL || '',
+      ...(process.env.ALLOWED_ORIGINS || '').split(','),
+    ]
+      .map((item) => item.trim())
+      .filter((item) => /^https?:\/\//i.test(item))
+      .map((item) => {
+        try {
+          return new URL(item).origin;
+        } catch {
+          return '';
+        }
+      })
+      .filter(Boolean)
+  );
+
   if (!rawOrigin) return fallbackOrigin;
   try {
     const parsed = new URL(rawOrigin);
@@ -822,7 +840,7 @@ function resolveAllowedOrigin(rawOrigin: string, req: express.Request): string {
       (parsed.protocol === 'https:' && host.endsWith('.run.app')) ||
       ((parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
         (host === 'localhost' || host === '127.0.0.1')) ||
-      (appEnvUrl && /^https?:\/\//i.test(appEnvUrl) && parsed.origin === new URL(appEnvUrl).origin) ||
+      extraAllowedOrigins.has(parsed.origin) ||
       parsed.host === reqHost;
     return isAllowed ? parsed.origin : fallbackOrigin;
   } catch {

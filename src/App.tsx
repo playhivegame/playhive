@@ -723,9 +723,15 @@ export default function App() {
 
     const connect = () => {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const configuredWs = (import.meta.env.VITE_WS_URL || import.meta.env.VITE_BACKEND_URL || '')
+        .trim()
+        .replace(/\/+$/, '')
+        .replace(/^https:\/\//i, 'wss://')
+        .replace(/^http:\/\//i, 'ws://');
+      const wsBase = configuredWs || `${proto}//${window.location.host}`;
       const wsUrl = token
-        ? `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`
-        : `${proto}//${window.location.host}/ws?visitor=1`;
+        ? `${wsBase}/ws?token=${encodeURIComponent(token)}`
+        : `${wsBase}/ws?visitor=1`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
