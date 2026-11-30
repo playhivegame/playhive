@@ -2868,10 +2868,26 @@ export default function App() {
                     if (Array.isArray(json.transfers)) setUsdtTransfers(json.transfers);
                     showToast(
                       json.transfer?.status === 'completed'
-                        ? 'USDT deposit verified & credited to your wallet!'
-                        : 'USDT deposit submitted for admin approval!'
+                        ? 'On-chain USDT deposit verified & credited to your wallet!'
+                        : json.verification?.message || 'USDT deposit submitted for confirmation!'
                     );
                     return true;
+                  }}
+                  onVerifyDepositOnChain={async (transferId) => {
+                    if (!token) return;
+                    const res = await fetch(`/api/wallet/deposits/${encodeURIComponent(transferId)}/verify-onchain`, {
+                      method: 'POST',
+                      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                      body: JSON.stringify({}),
+                    });
+                    const json = await res.json();
+                    if (!res.ok) {
+                      showToast(json.error || 'On-chain check failed');
+                      return;
+                    }
+                    if (json.wallet) setUsdtWallet(json.wallet);
+                    if (Array.isArray(json.transfers)) setUsdtTransfers(json.transfers);
+                    showToast(json.verification?.message || 'On-chain deposit status refreshed');
                   }}
                   onSubmitCryptoPayment={async (payload: {
                     plan: PaymentPlanId;
@@ -2894,10 +2910,26 @@ export default function App() {
                     fetchMyPayments(token);
                     showToast(
                       json.transaction?.status === 'completed'
-                        ? 'USDT payment confirmed & activated!'
-                        : 'USDT payment submitted for admin verification!'
+                        ? 'On-chain USDT payment confirmed & activated!'
+                        : json.verification?.message || 'USDT payment submitted for confirmation!'
                     );
                     return true;
+                  }}
+                  onVerifyCryptoOnChain={async (txId) => {
+                    if (!token) return;
+                    const res = await fetch(`/api/payments/crypto/${encodeURIComponent(txId)}/verify-onchain`, {
+                      method: 'POST',
+                      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                      body: JSON.stringify({}),
+                    });
+                    const json = await res.json();
+                    if (!res.ok) {
+                      showToast(json.error || 'On-chain verification check failed');
+                      return;
+                    }
+                    if (json.user) setUser(json.user);
+                    fetchMyPayments(token);
+                    showToast(json.verification?.message || 'On-chain payment status refreshed');
                   }}
                   onAddFamilyMember={async (payload) => {
                     if (!token) return;

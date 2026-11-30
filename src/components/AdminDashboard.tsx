@@ -8,6 +8,8 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Database,
+  ExternalLink,
   Eye,
   EyeOff,
   FileText,
@@ -101,6 +103,16 @@ interface AdminOverviewData {
   transactions: PaymentTransaction[];
   recentChat: ChatMessage[];
   matchHistory: MatchHistoryRecord[];
+  persistence?: {
+    backend: 'supabase' | 'local-json';
+    supabase: {
+      configured: boolean;
+      syncing: boolean;
+      pendingRetry: boolean;
+      lastSyncAt: number | null;
+      lastSyncError: string | null;
+    };
+  };
   analytics: {
     dailyActiveUsers: { day: string; dau: number; matches: number }[];
     platformShare: { web: number; android: number; desktop: number };
@@ -523,11 +535,38 @@ export const AdminDashboard: React.FC<Props> = ({
           <>
             {tab === 'overview' && (
               <div className="space-y-6">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
                     Real-Time Platform Overview
                   </h2>
+                  {data.persistence && (
+                    <div
+                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold ${
+                        data.persistence.backend === 'supabase'
+                          ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-400'
+                          : 'bg-amber-500/15 border-amber-400/30 text-amber-400'
+                      }`}
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      <span>
+                        {data.persistence.backend === 'supabase'
+                          ? 'Supabase PostgreSQL Synced'
+                          : 'Local JSON Storage'}
+                      </span>
+                      {data.persistence.supabase.lastSyncAt && (
+                        <span className="font-mono text-[10px] opacity-80">
+                          · {new Date(data.persistence.supabase.lastSyncAt).toLocaleTimeString()}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
+
+                {data.persistence?.supabase?.lastSyncError && (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400">
+                    Supabase Sync Warning: {data.persistence.supabase.lastSyncError}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                   {[
@@ -2943,28 +2982,70 @@ export const AdminDashboard: React.FC<Props> = ({
                                   key={dep.id}
                                   className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs"
                                 >
-                                  <div className="space-y-0.5 min-w-0">
-                                    <div className="font-bold text-slate-900 dark:text-white">
-                                      {dep.toUsername} · +{dep.amountUsdt.toFixed(2)} USDT ({dep.networkLabel})
+                                  <div className="space-y-1 min-w-0">
+                                    <div className="font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                                      <span>
+                                        {dep.toUsername} · +{dep.amountUsdt.toFixed(2)} USDT ({dep.networkLabel})
+                                      </span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                          dep.onChainVerified
+                                            ? 'bg-emerald-500/20 text-emerald-400'
+                                            : 'bg-amber-500/20 text-amber-400'
+                                        }`}
+                                      >
+                                        {dep.onChainVerified
+                                          ? `On-Chain Verified (${dep.confirmations || 1} confs)`
+                                          : 'Awaiting On-Chain Proof'}
+                                      </span>
                                     </div>
-                                    <div className="font-mono text-[11px] text-slate-400 break-all">
-                                      TxHash: {dep.txHash}
+                                    <div className="font-mono text-[11px] text-slate-400 break-all flex flex-wrap items-center gap-2">
+                                      <span>TxHash: {dep.txHash}</span>
+                                      {dep.explorerUrl && (
+                                        <a
+                                          href={dep.explorerUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-sky-400 hover:underline"
+                                        >
+                                          Explorer <ExternalLink className="w-3 h-3" />
+                                        </a>
+                                      )}
                                     </div>
+                                    {dep.verificationMessage && (
+                                      <div className="text-[11px] text-slate-300">
+                                        {dep.verificationMessage}
+                                      </div>
+                                    )}
                                   </div>
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        apiCall(
+                                          `/api/admin/wallet/deposits/${dep.id}/verify-onchain`,
+                                          'POST',
+                                          { autoApproveIfVerified: true },
+                                          'On-chain blockchain check completed'
+                                        )
+                                      }
+                                      className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-semibold cursor-pointer"
+                                    >
+                                      Verify On-Chain
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() =>
                                         apiCall(
                                           `/api/admin/wallet/deposits/${dep.id}/approve`,
                                           'POST',
-                                          {},
+                                          { forceApprove: Boolean(!dep.onChainVerified) },
                                           `Credited +${dep.amountUsdt.toFixed(2)} USDT to ${dep.toUsername}`
                                         )
                                       }
                                       className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer"
                                     >
-                                      Approve &amp; Credit
+                                      {dep.onChainVerified ? 'Approve & Credit' : 'Force Approve'}
                                     </button>
                                     <button
                                       type="button"
@@ -3112,16 +3193,38 @@ export const AdminDashboard: React.FC<Props> = ({
                                 >
                                   {tx.status}
                                 </span>
-                                {tx.reviewedBy === 'auto_validator' && (
+                                {(tx.reviewedBy === 'auto_validator' || tx.reviewedBy === 'onchain_auto_verifier') && (
                                   <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-bold">
-                                    Auto-Verified
+                                    {tx.reviewedBy === 'onchain_auto_verifier' ? 'On-Chain Auto-Verified' : 'Auto-Verified'}
+                                  </span>
+                                )}
+                                {tx.paymentMethod === 'crypto' && tx.onChainVerified && (
+                                  <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 text-[10px] font-bold">
+                                    Verified On-Chain{tx.confirmations ? ` (${tx.confirmations} confs)` : ''}
                                   </span>
                                 )}
                               </div>
                               {tx.txHash && (
-                                <div className="text-[11px] font-mono text-slate-400 break-all">
-                                  TxHash: {tx.txHash}
-                                  {tx.cryptoNetwork ? ` · ${tx.cryptoNetwork}` : ''}
+                                <div className="text-[11px] font-mono text-slate-400 break-all flex flex-wrap items-center gap-2">
+                                  <span>
+                                    TxHash: {tx.txHash}
+                                    {tx.cryptoNetwork ? ` · ${tx.cryptoNetwork}` : ''}
+                                  </span>
+                                  {tx.explorerUrl && (
+                                    <a
+                                      href={tx.explorerUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-sky-400 hover:underline"
+                                    >
+                                      Explorer <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              )}
+                              {tx.verificationMessage && (
+                                <div className="text-[11px] text-slate-300">
+                                  {tx.verificationMessage}
                                 </div>
                               )}
                               {tx.senderAddress && (
@@ -3131,22 +3234,38 @@ export const AdminDashboard: React.FC<Props> = ({
                               )}
                             </div>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               {tx.status === 'pending' && (
                                 <>
+                                  {tx.paymentMethod === 'crypto' && tx.txHash && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        apiCall(
+                                          `/api/admin/transactions/${tx.id}/verify-onchain`,
+                                          'POST',
+                                          { autoApproveIfVerified: true },
+                                          'On-chain blockchain check completed'
+                                        )
+                                      }
+                                      className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-semibold cursor-pointer"
+                                    >
+                                      Verify On-Chain
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() =>
                                       apiCall(
                                         `/api/admin/transactions/${tx.id}/approve`,
                                         'POST',
-                                        {},
+                                        { forceApprove: Boolean(tx.paymentMethod === 'crypto' && !tx.onChainVerified) },
                                         'USDT payment approved & benefits activated!'
                                       )
                                     }
                                     className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer"
                                   >
-                                    Approve
+                                    {tx.onChainVerified || tx.paymentMethod !== 'crypto' ? 'Approve' : 'Force Approve'}
                                   </button>
                                   <button
                                     type="button"

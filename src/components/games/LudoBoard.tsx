@@ -561,6 +561,11 @@ export const LudoBoard: React.FC<Props> = ({
               <span>Your Court: {COLOR_STYLES[myColor].label} (Bottom-Right)</span>
             </span>
           )}
+          {!isTeamMode && state.playerOrder.length >= 3 && (
+            <span className="font-mono font-bold text-amber-500">
+              Finished: {(state.finishedOrder || []).length}/{Math.min(3, state.playerOrder.length)}
+            </span>
+          )}
           {teamStats && (
             <div className="font-mono font-bold text-amber-500">
               Team A {teamStats[0].homeCount}/8 · Team B {teamStats[1].homeCount}/8
@@ -755,7 +760,9 @@ export const LudoBoard: React.FC<Props> = ({
           const p = participants.find((x) => x.userId === uid);
           const color = state.colors[uid];
           const homeCount = (state.pawns[uid] || []).filter((x) => x.progress === 56).length;
-          const active = uid === currentTurnUserId && !state.winnerUserId;
+          const finishRank = (state.finishedOrder || []).indexOf(uid);
+          const isFinished = !isTeamMode && (finishRank !== -1 || homeCount === 4);
+          const active = uid === currentTurnUserId && !state.winnerUserId && !isFinished;
           const score = state.scores?.[uid] ?? 0;
           const teamId = isTeamMode ? state.teams?.[uid] : undefined;
 
@@ -763,7 +770,9 @@ export const LudoBoard: React.FC<Props> = ({
             <div
               key={uid}
               className={`flex flex-col gap-1 px-2.5 py-2 rounded-xl border text-xs ${
-                active
+                isFinished
+                  ? 'border-emerald-400/50 bg-emerald-500/10'
+                  : active
                   ? 'border-amber-400 bg-amber-500/10'
                   : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#0D1A38]'
               }`}
@@ -786,9 +795,13 @@ export const LudoBoard: React.FC<Props> = ({
                 <span className="font-mono font-semibold text-amber-500">
                   {teamId ? `Team ${teamId} · ${score} pts` : `${score} pts`}
                 </span>
-                {active && (
+                {isFinished ? (
+                  <span className="font-mono font-bold text-emerald-400">
+                    {finishRank >= 0 ? `#${finishRank + 1} Done` : 'Done'}
+                  </span>
+                ) : active ? (
                   <span className="font-semibold text-emerald-500">Turn</span>
-                )}
+                ) : null}
               </div>
             </div>
           );

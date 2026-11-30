@@ -9,6 +9,7 @@ import {
   Copy,
   CreditCard,
   Crown,
+  ExternalLink,
   Eye,
   EyeOff,
   Flame,
@@ -18,6 +19,7 @@ import {
   KeyRound,
   Lock,
   MessageSquare,
+  RefreshCw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -909,12 +911,14 @@ interface ProfileViewProps {
     currentPassword?: string;
   }) => Promise<boolean>;
   onSubmitDepositUsdt?: (payload: { amountUsdt: number; txHash: string; senderAddress?: string }) => Promise<boolean>;
+  onVerifyDepositOnChain?: (transferId: string) => Promise<void>;
   onSubmitCryptoPayment?: (payload: {
     plan: PaymentPlanId;
     currency: CryptoCurrency;
     txHash: string;
     senderAddress?: string;
   }) => Promise<boolean>;
+  onVerifyCryptoOnChain?: (txId: string) => Promise<void>;
   onAddFamilyMember: (payload: {
     identifier: string;
     name: string;
@@ -959,7 +963,9 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
   onSendUsdt,
   onSetWalletPassword,
   onSubmitDepositUsdt,
+  onVerifyDepositOnChain,
   onSubmitCryptoPayment,
+  onVerifyCryptoOnChain,
   onAddFamilyMember,
   onRemoveFamilyMember,
   onSendFamilyChat,
@@ -1584,21 +1590,49 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
                       key={tx.id}
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#13244A] text-[11px]"
                     >
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">
-                        {tx.plan} · ${tx.amountUsd.toFixed(2)}{' '}
-                        {tx.paymentMethod === 'crypto' ? `(${tx.cryptoAmount} USDT · ${tx.cryptoNetwork || activeChainId})` : '(Standard)'}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
-                          tx.status === 'completed'
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : tx.status === 'pending'
-                            ? 'bg-amber-500/15 text-amber-400'
-                            : 'bg-rose-500/15 text-rose-400'
-                        }`}
-                      >
-                        {tx.status}
-                      </span>
+                      <div className="space-y-0.5 min-w-0">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                          {tx.plan} · ${tx.amountUsd.toFixed(2)}{' '}
+                          {tx.paymentMethod === 'crypto' ? `(${tx.cryptoAmount} USDT · ${tx.cryptoNetwork || activeChainId})` : '(Standard)'}
+                        </span>
+                        {tx.verificationMessage && (
+                          <span className="text-[10px] text-slate-400 block truncate max-w-md">
+                            {tx.verificationMessage}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {tx.explorerUrl && (
+                          <a
+                            href={tx.explorerUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-0.5 text-sky-400 hover:underline font-semibold"
+                          >
+                            Explorer <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        {tx.status === 'pending' && tx.paymentMethod === 'crypto' && onVerifyCryptoOnChain && (
+                          <button
+                            type="button"
+                            onClick={() => onVerifyCryptoOnChain(tx.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 font-semibold cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" /> Check
+                          </button>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
+                            tx.status === 'completed'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : tx.status === 'pending'
+                              ? 'bg-amber-500/15 text-amber-400'
+                              : 'bg-rose-500/15 text-rose-400'
+                          }`}
+                        >
+                          {tx.onChainVerified && tx.status === 'pending' ? 'verified' : tx.status}
+                        </span>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1850,8 +1884,25 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
                   className="p-4 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 space-y-2.5 text-xs"
                 >
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Send USDT to your <strong>{activeChainId}</strong> Receive Address / QR code, then submit the TxHash to top up your wallet balance.
+                    Send USDT on <strong>{activeChainName} ({activeChainId})</strong> to the Play Hive Treasury Deposit Address below, then submit your TxHash for live on-chain verification.
                   </p>
+                  {treasuryAddress && (
+                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10">
+                      <span className="font-mono text-[11px] text-slate-800 dark:text-slate-200 break-all">
+                        {treasuryAddress}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(treasuryAddress);
+                          onToast?.(`Treasury ${activeChainId} deposit address copied!`);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
                       required
@@ -1885,7 +1936,7 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
                     disabled={depBusy}
                     className="w-full min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-xs cursor-pointer"
                   >
-                    {depBusy ? 'Submitting Deposit...' : `Submit ${activeChainId} USDT Deposit`}
+                    {depBusy ? 'Verifying On-Chain...' : `Verify & Submit ${activeChainId} USDT Deposit`}
                   </button>
                 </form>
               )}
@@ -2049,11 +2100,28 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
                                 ({typeLabel} · {tr.chain})
                               </span>
                             </div>
-                            <div className="text-[11px] font-mono text-slate-400 truncate">
-                              {tr.note ? `${tr.note} · ` : ''}Tx: {tr.txHash}
+                            <div className="text-[11px] font-mono text-slate-400 truncate flex items-center gap-2">
+                              <span className="truncate">
+                                {tr.note ? `${tr.note} · ` : ''}Tx: {tr.txHash}
+                              </span>
+                              {tr.explorerUrl && (
+                                <a
+                                  href={tr.explorerUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-sky-400 hover:underline shrink-0"
+                                >
+                                  Explorer <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
                             </div>
+                            {tr.verificationMessage && (
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {tr.verificationMessage}
+                              </div>
+                            )}
                           </div>
-                          <div className="text-right">
+                          <div className="text-right space-y-1">
                             <div
                               className={`font-mono font-bold ${
                                 isIncoming ? 'text-emerald-400' : 'text-amber-400'
@@ -2062,17 +2130,30 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
                               {isIncoming ? '+' : '-'}
                               {tr.amountUsdt.toFixed(2)} USDT
                             </div>
-                            <span
-                              className={`text-[10px] font-bold uppercase ${
-                                tr.status === 'completed'
-                                  ? 'text-emerald-400'
-                                  : tr.status === 'pending'
-                                  ? 'text-amber-400'
-                                  : 'text-rose-400'
-                              }`}
-                            >
-                              {tr.status}
-                            </span>
+                            <div className="flex items-center justify-end gap-1.5">
+                              {tr.type === 'deposit_external' &&
+                                tr.status === 'pending' &&
+                                onVerifyDepositOnChain && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onVerifyDepositOnChain(tr.id)}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    <RefreshCw className="w-2.5 h-2.5" /> Re-check
+                                  </button>
+                                )}
+                              <span
+                                className={`text-[10px] font-bold uppercase ${
+                                  tr.status === 'completed'
+                                    ? 'text-emerald-400'
+                                    : tr.status === 'pending'
+                                    ? 'text-amber-400'
+                                    : 'text-rose-400'
+                                }`}
+                              >
+                                {tr.onChainVerified && tr.status === 'pending' ? 'on-chain verified' : tr.status}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       );

@@ -285,7 +285,41 @@ export function createLudoState(
     matchDeadline: null,
     scores,
     missedTurns,
+    finishedOrder: [],
   };
+}
+
+export function getLudoTargetFinishers(playerCount: number, playMode: 'solo' | 'team'): number {
+  if (playMode === 'team') return 1;
+  if (playerCount <= 2) return 1;
+  return Math.min(3, playerCount);
+}
+
+export function isLudoPlayerFinished(
+  state: { pawns: Record<string, LudoPawn[]>; finishedOrder?: string[] },
+  userId: string
+): boolean {
+  if (state.finishedOrder?.includes(userId)) return true;
+  const list = state.pawns[userId] || [];
+  return list.length > 0 && list.every((p) => p.progress === 56);
+}
+
+export function getNextActiveLudoTurnIndex(
+  playerOrder: string[],
+  pawns: Record<string, LudoPawn[]>,
+  finishedOrder: string[],
+  currentTurnIndex: number
+): number {
+  const n = playerOrder.length;
+  if (n === 0) return 0;
+  for (let offset = 1; offset <= n; offset += 1) {
+    const idx = (currentTurnIndex + offset) % n;
+    const uid = playerOrder[idx];
+    const list = pawns[uid] || [];
+    const done = finishedOrder.includes(uid) || (list.length > 0 && list.every((p) => p.progress === 56));
+    if (!done) return idx;
+  }
+  return (currentTurnIndex + 1) % n;
 }
 
 export function getMovableLudoPawnIds(state: LudoState, userId: string, dice: number): number[] {
@@ -307,6 +341,9 @@ export function rollLudoDice(
   if (state.winnerUserId) return { ok: false, error: 'Match completed', state };
   const currentUserId = state.playerOrder[state.currentTurnIndex];
   if (currentUserId !== userId) return { ok: false, error: 'Not your turn', state };
+  if (state.playMode !== 'team' && isLudoPlayerFinished(state, userId)) {
+    return { ok: false, error: 'You have already finished all 4 pawns', state };
+  }
   if (state.hasRolled) return { ok: false, error: 'Dice already rolled this turn', state };
 
   const now = Date.now();
@@ -339,7 +376,15 @@ export function rollLudoDice(
 
   const movable = getMovableLudoPawnIds(state, userId, dice);
   if (movable.length === 0) {
-    const nextIdx = (state.currentTurnIndex + 1) % state.playerOrder.length;
+    const nextIdx =
+      state.playMode === 'team'
+        ? (state.currentTurnIndex + 1) % state.playerOrder.length
+        : getNextActiveLudoTurnIndex(
+            state.playerOrder,
+            state.pawns,
+            state.finishedOrder || [],
+            state.currentTurnIndex
+          );
     return {
       ok: true,
       state: {
@@ -383,6 +428,9 @@ export function moveLudoPawn(
   if (state.winnerUserId) return { ok: false, error: 'Match completed', state };
   const currentUserId = state.playerOrder[state.currentTurnIndex];
   if (currentUserId !== userId) return { ok: false, error: 'Not your turn', state };
+  if (state.playMode !== 'team' && isLudoPlayerFinished(state, userId)) {
+    return { ok: false, error: 'You have already finished all 4 pawns', state };
+  }
   if (!state.hasRolled || state.diceValue === null) {
     return { ok: false, error: 'Roll the dice first', state };
   }
@@ -464,6 +512,8 @@ export function moveLudoPawn(
 
   const nextScores = computeLudoScores(state.playerOrder, nextPawns, prevCaptureBonuses);
 
+  let nextFinishedOrder = [...(state.finishedOrder || [])];
+
   if (state.playMode === 'team' && state.teams) {
     const activeTeam = state.teams[userId];
     const teamMembers = state.playerOrder.filter((uid) => state.teams?.[uid] === activeTeam);
@@ -478,6 +528,7 @@ export function moveLudoPawn(
           ...state,
           pawns: nextPawns,
           scores: nextScores,
+          finishedOrder: nextFinishedOrder,
           hasRolled: false,
           winnerUserId: userId,
           winningTeam: activeTeam,
@@ -487,18 +538,58 @@ export function moveLudoPawn(
       };
     }
   } else {
-    const won = nextPawns[userId].every((p) => p.progress === 56);
-    if (won) {
+    const playerFinishedNow = nextPawns[userId].every((p) => p.progress === 56);
+    if (playerFinishedNow) {
+      if (!nextFinishedOrder.includes(userId)) {
+        nextFinishedOrder.push(userId);
+      }
+      const targetFinishers = getLudoTargetFinishers(state.playerOrder.length, 'solo');
+      if (nextFinishedOrder.length >= targetFinishers) {
+        const remaining = state.playerOrder
+          .filter((uid) => !nextFinishedOrder.includes(uid))
+          .sort((a, b) => (nextScores[b] || 0) - (nextScores[a] || 0));
+        const finalRankings = [...nextFinishedOrder, ...remaining];
+        const firstWinnerId = finalRankings[0] || userId;
+        return {
+          ok: true,
+          finished: true,
+          state: {
+            ...state,
+            pawns: nextPawns,
+            scores: nextScores,
+            finishedOrder: finalRankings,
+            hasRolled: false,
+            consecutiveSixes: 0,
+            winnerUserId: firstWinnerId,
+            lastEvent:
+              state.playerOrder.length >= 3
+                ? `Match Complete! ${targetFinishers} players closed their play!`
+                : `Victory! All 4 pawns reached Home!`,
+            lastEventType: 'home',
+          },
+        };
+      }
+
+      const remainingNeeded = targetFinishers - nextFinishedOrder.length;
+      const nextTurnIndex = getNextActiveLudoTurnIndex(
+        state.playerOrder,
+        nextPawns,
+        nextFinishedOrder,
+        state.currentTurnIndex
+      );
       return {
         ok: true,
-        finished: true,
+        finished: false,
         state: {
           ...state,
           pawns: nextPawns,
           scores: nextScores,
+          finishedOrder: nextFinishedOrder,
           hasRolled: false,
-          winnerUserId: userId,
-          lastEvent: `Victory! All 4 pawns reached Home!`,
+          consecutiveSixes: 0,
+          currentTurnIndex: nextTurnIndex,
+          turnDeadline: now + state.turnSeconds * 1000,
+          lastEvent: `Finished #${nextFinishedOrder.length}! Waiting for ${remainingNeeded} more player${remainingNeeded === 1 ? '' : 's'} to finish (${nextFinishedOrder.length}/${targetFinishers}).`,
           lastEventType: 'home',
         },
       };
@@ -508,7 +599,14 @@ export function moveLudoPawn(
   const bonusRoll = dice === 6 || captured || reachedGoal;
   const nextTurnIndex = bonusRoll
     ? state.currentTurnIndex
-    : (state.currentTurnIndex + 1) % state.playerOrder.length;
+    : state.playMode === 'team'
+    ? (state.currentTurnIndex + 1) % state.playerOrder.length
+    : getNextActiveLudoTurnIndex(
+        state.playerOrder,
+        nextPawns,
+        nextFinishedOrder,
+        state.currentTurnIndex
+      );
 
   return {
     ok: true,
@@ -516,6 +614,7 @@ export function moveLudoPawn(
       ...state,
       pawns: nextPawns,
       scores: nextScores,
+      finishedOrder: nextFinishedOrder,
       hasRolled: false,
       consecutiveSixes: bonusRoll && dice === 6 ? state.consecutiveSixes : 0,
       currentTurnIndex: nextTurnIndex,
@@ -544,13 +643,18 @@ export function resolveLudoMatchWinnerByScore(state: LudoState): LudoState {
       lastEventType: 'timeout',
     };
   }
-  const sorted = [...state.playerOrder].sort(
-    (a, b) => (state.scores?.[b] || 0) - (state.scores?.[a] || 0)
+  const existingFinished = (state.finishedOrder || []).filter((uid) =>
+    state.playerOrder.includes(uid)
   );
-  const winnerUserId = sorted[0] || null;
+  const remainingSorted = state.playerOrder
+    .filter((uid) => !existingFinished.includes(uid))
+    .sort((a, b) => (state.scores?.[b] || 0) - (state.scores?.[a] || 0));
+  const finalRankings = [...existingFinished, ...remainingSorted];
+  const winnerUserId = finalRankings[0] || null;
   return {
     ...state,
     hasRolled: false,
+    finishedOrder: finalRankings,
     winnerUserId,
     lastEvent: 'Match decided by highest Ludo score.',
     lastEventType: 'timeout',
@@ -582,7 +686,15 @@ export function handleLudoTurnTimeout(state: LudoState): { state: LudoState; fin
     }
   }
 
-  const nextIdx = (state.currentTurnIndex + 1) % state.playerOrder.length;
+  const nextIdx =
+    state.playMode === 'team'
+      ? (state.currentTurnIndex + 1) % state.playerOrder.length
+      : getNextActiveLudoTurnIndex(
+          state.playerOrder,
+          state.pawns,
+          state.finishedOrder || [],
+          state.currentTurnIndex
+        );
   return {
     state: {
       ...state,
@@ -611,7 +723,12 @@ export function pickLudoBotAction(
   const hasProtectedOpponent = Boolean(
     protectedUserIds &&
       protectedUserIds.size > 0 &&
-      state.playerOrder.some((uid) => uid !== botId && protectedUserIds.has(uid))
+      state.playerOrder.some(
+        (uid) =>
+          uid !== botId &&
+          protectedUserIds.has(uid) &&
+          !(state.finishedOrder || []).includes(uid)
+      )
   );
   const botColor = state.colors[targetOwnerId];
 

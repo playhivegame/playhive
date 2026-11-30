@@ -64,6 +64,7 @@ import {
   createSnakeArenaState,
   createTicTacToeState,
 } from './server/games/engines.ts';
+import { verifyUsdtTransactionOnChain } from './server/blockchainVerifier.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -72,6 +73,18 @@ const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
+
+// Auto-schedule state persistence (local JSON + Supabase PostgreSQL) on successful mutating API calls
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        store.scheduleSave();
+      }
+    });
+  }
+  next();
+});
 
 // Baseline HTTP security headers (iframe-compatible)
 app.use((_req, res, next) => {
@@ -425,11 +438,13 @@ app.post('/api/auth/login', (req, res) => {
     const a = Buffer.from(password);
     const b = Buffer.from(expected);
     if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      const envAdminId = store.getEnvAdminId();
       let adminUser = store.users.get('admin_root');
       if (!adminUser) {
         adminUser = {
           id: 'admin_root',
-          username: store.getEnvAdminId(),
+          username: envAdminId.includes('@') ? 'PlayHiveAdmin' : envAdminId,
+          ...(envAdminId.includes('@') ? { email: envAdminId } : {}),
           isGuest: false,
           role: 'admin',
           status: 'active',
@@ -449,6 +464,8 @@ app.post('/api/auth/login', (req, res) => {
           onlineStatus: 'online',
         };
         store.users.set(adminUser.id, adminUser);
+      } else if (envAdminId.includes('@') && !adminUser.email) {
+        adminUser.email = envAdminId;
       }
       adminUser.onlineStatus = 'online';
       store.recordUserSession(adminUser, resolveUserCountry(req, req.body?.country));
@@ -673,7 +690,13 @@ app.post('/api/auth/logout', (req, res) => {
 // Health probe (used by PWA offline/online auto-detector, never cached)
 app.get('/api/health', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  res.json({ ok: true, ts: Date.now() });
+  const pInfo = store.getPersistenceInfo();
+  res.json({
+    ok: true,
+    ts: Date.now(),
+    persistence: pInfo.backend,
+    supabaseConfigured: pInfo.supabase.configured,
+  });
 });
 
 // Forgot Password & Reset Password
@@ -1462,13 +1485,122 @@ app.post('/api/wallet/send', requireAuth, paymentRateLimit, (req, res) => {
   res.json({ ok: true, wallet: senderWallet, transfer, transfers: myTransfers });
 });
 
-app.post('/api/wallet/deposit', requireAuth, paymentRateLimit, (req, res) => {
+async function verifyExternalDepositOnChain(transfer: UsdtTransferRecord) {
+  const adminWallet = store.getAdminTreasuryWallet();
+  const treasuryAddr = adminWallet.chainAddresses?.[transfer.chain] || adminWallet.address;
+  const expectedSender =
+    transfer.fromAddress && !transfer.fromAddress.startsWith('External (')
+      ? transfer.fromAddress
+      : undefined;
+  let result = await verifyUsdtTransactionOnChain({
+    chain: transfer.chain,
+    txHash: transfer.txHash,
+    expectedRecipient: treasuryAddr,
+    minAmountUsdt: transfer.amountUsdt,
+    expectedSender,
+  });
+  if (
+    result.outcome === 'mismatch' &&
+    transfer.toAddress &&
+    transfer.toAddress.toLowerCase() !== treasuryAddr.toLowerCase()
+  ) {
+    const alt = await verifyUsdtTransactionOnChain({
+      chain: transfer.chain,
+      txHash: transfer.txHash,
+      expectedRecipient: transfer.toAddress,
+      minAmountUsdt: transfer.amountUsdt,
+      expectedSender,
+    });
+    if (alt.outcome === 'verified' || alt.outcome === 'pending') {
+      result = alt;
+    }
+  }
+  return result;
+}
+
+function applyOnChainMetadataToTransfer(
+  transfer: UsdtTransferRecord,
+  v: Awaited<ReturnType<typeof verifyUsdtTransactionOnChain>>
+) {
+  transfer.onChainVerified = v.outcome === 'verified';
+  transfer.confirmations = v.confirmations;
+  transfer.blockNumber = v.blockNumber;
+  transfer.explorerUrl = v.explorerUrl;
+  transfer.verificationMessage = v.message;
+  if (v.actualSender && transfer.fromAddress.startsWith('External (')) {
+    transfer.fromAddress = v.actualSender;
+  }
+}
+
+function applyOnChainMetadataToTx(
+  tx: PaymentTransaction,
+  v: Awaited<ReturnType<typeof verifyUsdtTransactionOnChain>>
+) {
+  tx.onChainVerified = v.outcome === 'verified';
+  tx.confirmations = v.confirmations;
+  tx.blockNumber = v.blockNumber;
+  tx.explorerUrl = v.explorerUrl;
+  tx.verificationMessage = v.message;
+  if (v.actualSender && !tx.senderAddress) {
+    tx.senderAddress = v.actualSender;
+  }
+}
+
+function finalizeVerifiedDeposit(transfer: UsdtTransferRecord, reviewerId: string) {
+  const targetWallet = store.getOrCreateUsdtWallet(transfer.toOwnerId);
+  transfer.status = 'completed';
+  transfer.reviewedBy = reviewerId;
+  transfer.reviewedAt = Date.now();
+  targetWallet.balanceUsdt = roundUsdt(targetWallet.balanceUsdt + transfer.amountUsdt);
+  targetWallet.totalReceivedUsdt = roundUsdt(targetWallet.totalReceivedUsdt + transfer.amountUsdt);
+  targetWallet.updatedAt = Date.now();
+  emitWalletUpdate(targetWallet.ownerId);
+
+  pushUserNotification({
+    recipientUserId: targetWallet.ownerId,
+    category: 'system',
+    priority: 'important',
+    title: `USDT Deposit Credited (+${transfer.amountUsdt.toFixed(2)} USDT)`,
+    message: `Your ${transfer.amountUsdt.toFixed(2)} USDT deposit on ${transfer.networkLabel} is verified and available in your wallet.`,
+    targetView: 'profile',
+  });
+  return targetWallet;
+}
+
+function finalizeVerifiedCryptoTransaction(tx: PaymentTransaction, reviewerId: string) {
+  tx.status = 'completed';
+  tx.reviewedBy = reviewerId;
+  tx.reviewedAt = Date.now();
+
+  const adminWallet = store.getAdminTreasuryWallet();
+  adminWallet.balanceUsdt = roundUsdt(adminWallet.balanceUsdt + tx.amountUsd);
+  adminWallet.totalReceivedUsdt = roundUsdt(adminWallet.totalReceivedUsdt + tx.amountUsd);
+  adminWallet.updatedAt = Date.now();
+  emitWalletUpdate(ADMIN_TREASURY_ID);
+
+  const u = store.users.get(tx.userId);
+  const planMeta = PAYMENT_PLANS.find((p) => p.id === tx.plan);
+  if (u) {
+    applyPaymentBenefits(u, tx.plan);
+    pushUserNotification({
+      recipientUserId: u.id,
+      category: 'system',
+      priority: 'important',
+      title: `${planMeta?.label || 'USDT Payment'} Activated!`,
+      message: `On-chain USDT payment (${tx.cryptoAmount || tx.amountUsd.toFixed(2)} USDT · ${tx.cryptoNetwork || 'USDT'}) confirmed. +${planMeta?.coinsBonus || 0} Hive Coins credited.`,
+      targetView: 'profile',
+    });
+  }
+}
+
+app.post('/api/wallet/deposit', requireAuth, paymentRateLimit, async (req, res) => {
   const user = (req as express.Request & { authUser: UserProfile }).authUser;
   if (user.role === 'admin') {
     res.status(400).json({ error: 'Use Admin Treasury Top-Up to fund the platform treasury.' });
     return;
   }
   const wallet = store.getOrCreateUsdtWallet(user.id);
+  const adminWallet = store.getAdminTreasuryWallet();
   const rawAmount = Number(req.body?.amountUsdt);
   const amountUsdt = Number.isFinite(rawAmount) ? roundUsdt(rawAmount) : 0;
   const txHash = String(req.body?.txHash || '').trim();
@@ -1478,8 +1610,8 @@ app.post('/api/wallet/deposit', requireAuth, paymentRateLimit, (req, res) => {
     res.status(400).json({ error: 'Deposit amount must be between 1.00 and 100,000 USDT' });
     return;
   }
-  if (!/^[A-Za-z0-9_-]{16,128}$/.test(txHash)) {
-    res.status(400).json({ error: 'Enter a valid external transaction hash (16-128 alphanumeric chars)' });
+  if (!/^[A-Za-z0-9+/=_-]{16,128}$/.test(txHash)) {
+    res.status(400).json({ error: 'Enter a valid external transaction hash (16-128 chars)' });
     return;
   }
   const duplicate = store.usdtTransfers.some(
@@ -1492,9 +1624,9 @@ app.post('/api/wallet/deposit', requireAuth, paymentRateLimit, (req, res) => {
 
   const activeChain = store.paymentSettings.activeChain;
   const meta = getChainMeta(activeChain);
-  const isAuto = Boolean(store.paymentSettings.autoApproveCrypto);
+  const treasuryAddress = adminWallet.chainAddresses?.[activeChain] || adminWallet.address;
 
-  const transfer: UsdtTransferRecord = {
+  const tempTransfer: UsdtTransferRecord = {
     id: `utx_${crypto.randomBytes(6).toString('hex')}`,
     type: 'deposit_external',
     chain: activeChain,
@@ -1506,44 +1638,85 @@ app.post('/api/wallet/deposit', requireAuth, paymentRateLimit, (req, res) => {
     fromAddress: senderAddress || `External (${meta.id})`,
     toOwnerId: wallet.ownerId,
     toUsername: wallet.ownerUsername,
-    toAddress: wallet.address,
+    toAddress: treasuryAddress,
     txHash,
     note: 'External USDT wallet deposit',
-    status: isAuto ? 'completed' : 'pending',
+    status: 'pending',
     createdAt: Date.now(),
-    reviewedAt: isAuto ? Date.now() : undefined,
-    reviewedBy: isAuto ? 'auto_validator' : undefined,
   };
-  store.usdtTransfers.unshift(transfer);
 
-  if (isAuto) {
-    wallet.balanceUsdt = roundUsdt(wallet.balanceUsdt + amountUsdt);
-    wallet.totalReceivedUsdt = roundUsdt(wallet.totalReceivedUsdt + amountUsdt);
-    wallet.updatedAt = Date.now();
-    emitWalletUpdate(wallet.ownerId);
-    pushUserNotification({
-      recipientUserId: user.id,
+  const verification = await verifyExternalDepositOnChain(tempTransfer);
+  if (verification.outcome === 'failed' || verification.outcome === 'mismatch') {
+    res.status(400).json({ error: verification.message, verification });
+    return;
+  }
+
+  applyOnChainMetadataToTransfer(tempTransfer, verification);
+  const canAutoCredit = Boolean(store.paymentSettings.autoApproveCrypto) && verification.outcome === 'verified';
+
+  store.usdtTransfers.unshift(tempTransfer);
+
+  if (canAutoCredit) {
+    finalizeVerifiedDeposit(tempTransfer, 'onchain_auto_verifier');
+    pushAdminNotification({
       category: 'system',
-      priority: 'important',
-      title: `USDT Deposit Credited (+${amountUsdt.toFixed(2)} USDT)`,
-      message: `Your ${amountUsdt.toFixed(2)} USDT deposit on ${meta.networkLabel} is available in your wallet.`,
-      targetView: 'profile',
+      priority: 'info',
+      title: 'On-Chain USDT Deposit Auto-Credited',
+      message: `${user.username} deposited ${amountUsdt.toFixed(2)} USDT (${meta.networkLabel}, ${verification.confirmations} confs).`,
+      targetView: 'admin',
     });
   } else {
     emitWalletUpdate(wallet.ownerId);
     pushAdminNotification({
       category: 'system',
       priority: 'important',
-      title: 'USDT Deposit Pending Verification',
-      message: `${user.username} submitted ${amountUsdt.toFixed(2)} USDT deposit (${meta.networkLabel}) for wallet verification.`,
+      title:
+        verification.outcome === 'verified'
+          ? 'On-Chain Verified Deposit Ready to Approve'
+          : 'USDT Deposit Pending Confirmation',
+      message: `${user.username} submitted ${amountUsdt.toFixed(2)} USDT (${meta.networkLabel}) — ${verification.message}`,
       targetView: 'admin',
     });
   }
 
+  store.scheduleSave();
   const myTransfers = store.usdtTransfers
     .filter((t) => t.fromOwnerId === wallet.ownerId || t.toOwnerId === wallet.ownerId)
     .slice(0, 50);
-  res.json({ ok: true, wallet, transfer, transfers: myTransfers });
+  res.json({ ok: true, wallet, transfer: tempTransfer, transfers: myTransfers, verification });
+});
+
+app.post('/api/wallet/deposits/:id/verify-onchain', requireAuth, paymentRateLimit, async (req, res) => {
+  const user = (req as express.Request & { authUser: UserProfile }).authUser;
+  const transfer = store.usdtTransfers.find((t) => t.id === req.params.id && t.type === 'deposit_external');
+  if (!transfer) {
+    res.status(404).json({ error: 'Deposit record not found' });
+    return;
+  }
+  if (transfer.toOwnerId !== user.id && user.role !== 'admin') {
+    res.status(403).json({ error: 'Not authorized to verify this deposit' });
+    return;
+  }
+
+  const verification = await verifyExternalDepositOnChain(transfer);
+  applyOnChainMetadataToTransfer(transfer, verification);
+
+  if (
+    transfer.status === 'pending' &&
+    verification.outcome === 'verified' &&
+    store.paymentSettings.autoApproveCrypto
+  ) {
+    finalizeVerifiedDeposit(transfer, 'onchain_auto_verifier');
+  } else {
+    emitWalletUpdate(transfer.toOwnerId);
+  }
+
+  store.scheduleSave();
+  const wallet = store.getOrCreateUsdtWallet(transfer.toOwnerId);
+  const myTransfers = store.usdtTransfers
+    .filter((t) => t.fromOwnerId === wallet.ownerId || t.toOwnerId === wallet.ownerId)
+    .slice(0, 50);
+  res.json({ ok: true, transfer, wallet, transfers: myTransfers, verification });
 });
 
 app.post('/api/payments/crypto/auto-purchase', requireAuth, paymentRateLimit, (req, res) => {
@@ -1671,7 +1844,7 @@ app.post('/api/payments/crypto/auto-purchase', requireAuth, paymentRateLimit, (r
   });
 });
 
-app.post('/api/payments/crypto/submit', requireAuth, paymentRateLimit, (req, res) => {
+app.post('/api/payments/crypto/submit', requireAuth, paymentRateLimit, async (req, res) => {
   const user = (req as express.Request & { authUser: UserProfile }).authUser;
   const cfg = store.paymentSettings;
   if (!cfg.showPaymentMethods || !cfg.cryptoEnabled) {
@@ -1695,10 +1868,11 @@ app.post('/api/payments/crypto/submit', requireAuth, paymentRateLimit, (req, res
   const activeChain = cfg.activeChain;
   const meta = getChainMeta(activeChain);
   const adminWallet = store.getAdminTreasuryWallet();
+  const treasuryAddress = adminWallet.chainAddresses?.[activeChain] || adminWallet.address;
 
   const txHash = String(req.body?.txHash || '').trim();
-  if (!/^[A-Za-z0-9_-]{16,128}$/.test(txHash)) {
-    res.status(400).json({ error: 'Enter a valid transaction hash / TxID (16-128 alphanumeric characters)' });
+  if (!/^[A-Za-z0-9+/=_-]{16,128}$/.test(txHash)) {
+    res.status(400).json({ error: 'Enter a valid transaction hash / TxID (16-128 characters)' });
     return;
   }
 
@@ -1713,8 +1887,22 @@ app.post('/api/payments/crypto/submit', requireAuth, paymentRateLimit, (req, res
   const senderAddress = String(req.body?.senderAddress || '').trim().slice(0, 128);
   const rate = CRYPTO_USD_RATES.USDT || 1;
   const cryptoAmount = (planMeta.amountUsd / rate).toFixed(2);
+  const requiredUsdt = Number(cryptoAmount);
 
-  const isAuto = Boolean(cfg.autoApproveCrypto);
+  const verification = await verifyUsdtTransactionOnChain({
+    chain: activeChain,
+    txHash,
+    expectedRecipient: treasuryAddress,
+    minAmountUsdt: requiredUsdt,
+    expectedSender: senderAddress || undefined,
+  });
+
+  if (verification.outcome === 'failed' || verification.outcome === 'mismatch') {
+    res.status(400).json({ error: verification.message, verification });
+    return;
+  }
+
+  const canAutoApprove = Boolean(cfg.autoApproveCrypto) && verification.outcome === 'verified';
   const tx: PaymentTransaction = {
     id: `tx_${crypto.randomBytes(6).toString('hex')}`,
     userId: user.id,
@@ -1725,35 +1913,22 @@ app.post('/api/payments/crypto/submit', requireAuth, paymentRateLimit, (req, res
     cryptoCurrency: 'USDT',
     cryptoNetwork: meta.networkLabel,
     cryptoAmount,
-    walletAddress: adminWallet.address,
+    walletAddress: treasuryAddress,
     senderAddress: senderAddress || undefined,
     txHash,
-    status: isAuto ? 'completed' : 'pending',
-    reviewedAt: isAuto ? Date.now() : undefined,
+    status: 'pending',
     createdAt: Date.now(),
   };
+  applyOnChainMetadataToTx(tx, verification);
   store.transactions.unshift(tx);
 
-  if (isAuto) {
-    applyPaymentBenefits(user, planMeta.id);
-    adminWallet.balanceUsdt = roundUsdt(adminWallet.balanceUsdt + planMeta.amountUsd);
-    adminWallet.totalReceivedUsdt = roundUsdt(adminWallet.totalReceivedUsdt + planMeta.amountUsd);
-    adminWallet.updatedAt = Date.now();
-    emitWalletUpdate(ADMIN_TREASURY_ID);
-
-    pushUserNotification({
-      recipientUserId: user.id,
-      category: 'system',
-      priority: 'important',
-      title: `${planMeta.label} Activated!`,
-      message: `USDT payment (${cryptoAmount} USDT · ${meta.networkLabel}) confirmed. +${planMeta.coinsBonus} Hive Coins credited.`,
-      targetView: 'profile',
-    });
+  if (canAutoApprove) {
+    finalizeVerifiedCryptoTransaction(tx, 'onchain_auto_verifier');
     pushAdminNotification({
       category: 'system',
       priority: 'info',
-      title: 'USDT Payment Auto-Approved',
-      message: `${user.username} paid ${cryptoAmount} USDT (${meta.networkLabel}) for ${planMeta.label}.`,
+      title: 'On-Chain USDT Payment Auto-Approved',
+      message: `${user.username} paid ${cryptoAmount} USDT (${meta.networkLabel}, ${verification.confirmations} confs) for ${planMeta.label}.`,
       targetView: 'admin',
     });
   } else {
@@ -1761,20 +1936,68 @@ app.post('/api/payments/crypto/submit', requireAuth, paymentRateLimit, (req, res
       recipientUserId: user.id,
       category: 'system',
       priority: 'info',
-      title: 'USDT Payment Submitted',
-      message: `Your ${cryptoAmount} USDT (${meta.networkLabel}) payment for ${planMeta.label} is pending admin verification.`,
+      title: verification.outcome === 'verified' ? 'USDT Verified — Pending Final Approval' : 'USDT Payment Submitted',
+      message: `${verification.message} (${cryptoAmount} USDT · ${meta.networkLabel})`,
       targetView: 'profile',
     });
     pushAdminNotification({
       category: 'system',
       priority: 'important',
-      title: 'USDT Payment Pending Review',
-      message: `${user.username} submitted ${cryptoAmount} USDT (${txHash.slice(0, 12)}...) for ${planMeta.label}.`,
+      title:
+        verification.outcome === 'verified'
+          ? 'On-Chain Verified USDT Payment Ready'
+          : 'USDT Payment Pending On-Chain Confirmation',
+      message: `${user.username} submitted ${cryptoAmount} USDT (${txHash.slice(0, 12)}...) for ${planMeta.label} — ${verification.message}`,
       targetView: 'admin',
     });
   }
 
-  res.json({ ok: true, user, transaction: tx });
+  store.scheduleSave();
+  res.json({ ok: true, user, transaction: tx, verification });
+});
+
+app.post('/api/payments/crypto/:id/verify-onchain', requireAuth, paymentRateLimit, async (req, res) => {
+  const user = (req as express.Request & { authUser: UserProfile }).authUser;
+  const tx = store.transactions.find((t) => t.id === req.params.id && t.paymentMethod === 'crypto');
+  if (!tx) {
+    res.status(404).json({ error: 'Crypto transaction not found' });
+    return;
+  }
+  if (tx.userId !== user.id && user.role !== 'admin') {
+    res.status(403).json({ error: 'Not authorized to inspect this transaction' });
+    return;
+  }
+  if (!tx.txHash) {
+    res.status(400).json({ error: 'Transaction has no TxHash to verify' });
+    return;
+  }
+  const chainMatch = USDT_SUPPORTED_CHAINS.find(
+    (c) => c.networkLabel === tx.cryptoNetwork || c.id === tx.cryptoNetwork
+  );
+  const chain: UsdtChainId = chainMatch?.id || store.paymentSettings.activeChain;
+  const adminWallet = store.getAdminTreasuryWallet();
+  const expectedRecipient =
+    tx.walletAddress || adminWallet.chainAddresses?.[chain] || adminWallet.address;
+
+  const verification = await verifyUsdtTransactionOnChain({
+    chain,
+    txHash: tx.txHash,
+    expectedRecipient,
+    minAmountUsdt: Number(tx.cryptoAmount || tx.amountUsd),
+    expectedSender: tx.senderAddress,
+  });
+  applyOnChainMetadataToTx(tx, verification);
+
+  if (
+    tx.status === 'pending' &&
+    verification.outcome === 'verified' &&
+    store.paymentSettings.autoApproveCrypto
+  ) {
+    finalizeVerifiedCryptoTransaction(tx, 'onchain_auto_verifier');
+  }
+
+  store.scheduleSave();
+  res.json({ ok: true, transaction: tx, user: store.users.get(tx.userId), verification });
 });
 
 app.post('/api/subscription/upgrade', requireAuth, paymentRateLimit, (req, res) => {
@@ -3147,6 +3370,7 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
     transactions: store.transactions,
     recentChat: store.chatMessages.slice(-40),
     matchHistory: store.matchHistory.slice(0, 30),
+    persistence: store.getPersistenceInfo(),
     analytics: {
       dailyActiveUsers: [
         { day: 'Mon', dau: 320, matches: 610 },
@@ -4239,7 +4463,34 @@ app.post('/api/admin/wallet/send', requireAdmin, paymentRateLimit, (req, res) =>
   res.json({ ok: true, adminWallet: treasury, recipientWallet, transfer });
 });
 
-app.post('/api/admin/wallet/deposits/:id/approve', requireAdmin, (req, res) => {
+app.post('/api/admin/wallet/deposits/:id/verify-onchain', requireAdmin, async (req, res) => {
+  const adminUser = (req as express.Request & { authUser: UserProfile }).authUser;
+  const transfer = store.usdtTransfers.find((t) => t.id === req.params.id);
+  if (!transfer || transfer.type !== 'deposit_external') {
+    res.status(404).json({ error: 'Deposit record not found' });
+    return;
+  }
+
+  const verification = await verifyExternalDepositOnChain(transfer);
+  applyOnChainMetadataToTransfer(transfer, verification);
+
+  if (
+    transfer.status === 'pending' &&
+    verification.outcome === 'verified' &&
+    req.body?.autoApproveIfVerified !== false
+  ) {
+    const targetWallet = finalizeVerifiedDeposit(transfer, adminUser.id);
+    store.scheduleSave();
+    res.json({ ok: true, transfer, wallet: targetWallet, verification, credited: true });
+    return;
+  }
+
+  emitWalletUpdate(transfer.toOwnerId);
+  store.scheduleSave();
+  res.json({ ok: true, transfer, verification, credited: false });
+});
+
+app.post('/api/admin/wallet/deposits/:id/approve', requireAdmin, async (req, res) => {
   const adminUser = (req as express.Request & { authUser: UserProfile }).authUser;
   const transfer = store.usdtTransfers.find((t) => t.id === req.params.id);
   if (!transfer || transfer.type !== 'deposit_external') {
@@ -4251,25 +4502,25 @@ app.post('/api/admin/wallet/deposits/:id/approve', requireAdmin, (req, res) => {
     return;
   }
 
-  transfer.status = 'completed';
-  transfer.reviewedBy = adminUser.id;
-  transfer.reviewedAt = Date.now();
+  const forceApprove = req.body?.forceApprove === true;
+  if (!transfer.onChainVerified && !forceApprove) {
+    const verification = await verifyExternalDepositOnChain(transfer);
+    applyOnChainMetadataToTransfer(transfer, verification);
+    if (verification.outcome !== 'verified') {
+      store.scheduleSave();
+      res.status(400).json({
+        error: `${verification.message} (Use Force Approve to override manually.)`,
+        canForceApprove: true,
+        verification,
+      });
+      return;
+    }
+  } else if (forceApprove && !transfer.onChainVerified) {
+    transfer.verificationMessage = 'Manually approved by administrator override.';
+  }
 
-  const targetWallet = store.getOrCreateUsdtWallet(transfer.toOwnerId);
-  targetWallet.balanceUsdt = roundUsdt(targetWallet.balanceUsdt + transfer.amountUsdt);
-  targetWallet.totalReceivedUsdt = roundUsdt(targetWallet.totalReceivedUsdt + transfer.amountUsdt);
-  targetWallet.updatedAt = Date.now();
-  emitWalletUpdate(targetWallet.ownerId);
-
-  pushUserNotification({
-    recipientUserId: targetWallet.ownerId,
-    category: 'system',
-    priority: 'important',
-    title: `USDT Deposit Approved (+${transfer.amountUsdt.toFixed(2)} USDT)`,
-    message: `Your external USDT deposit (${transfer.networkLabel}) has been credited to your wallet.`,
-    targetView: 'profile',
-  });
-
+  const targetWallet = finalizeVerifiedDeposit(transfer, adminUser.id);
+  store.scheduleSave();
   res.json({ ok: true, transfer, wallet: targetWallet });
 });
 
@@ -4303,7 +4554,46 @@ app.post('/api/admin/wallet/deposits/:id/reject', requireAdmin, (req, res) => {
   res.json({ ok: true, transfer });
 });
 
-app.post('/api/admin/transactions/:id/approve', requireAdmin, (req, res) => {
+app.post('/api/admin/transactions/:id/verify-onchain', requireAdmin, async (req, res) => {
+  const adminUser = (req as express.Request & { authUser: UserProfile }).authUser;
+  const tx = store.transactions.find((t) => t.id === req.params.id && t.paymentMethod === 'crypto');
+  if (!tx || !tx.txHash) {
+    res.status(404).json({ error: 'Crypto transaction with TxHash not found' });
+    return;
+  }
+  const chainMatch = USDT_SUPPORTED_CHAINS.find(
+    (c) => c.networkLabel === tx.cryptoNetwork || c.id === tx.cryptoNetwork
+  );
+  const chain: UsdtChainId = chainMatch?.id || store.paymentSettings.activeChain;
+  const adminWallet = store.getAdminTreasuryWallet();
+  const expectedRecipient =
+    tx.walletAddress || adminWallet.chainAddresses?.[chain] || adminWallet.address;
+
+  const verification = await verifyUsdtTransactionOnChain({
+    chain,
+    txHash: tx.txHash,
+    expectedRecipient,
+    minAmountUsdt: Number(tx.cryptoAmount || tx.amountUsd),
+    expectedSender: tx.senderAddress,
+  });
+  applyOnChainMetadataToTx(tx, verification);
+
+  if (
+    tx.status === 'pending' &&
+    verification.outcome === 'verified' &&
+    req.body?.autoApproveIfVerified !== false
+  ) {
+    finalizeVerifiedCryptoTransaction(tx, adminUser.id);
+    store.scheduleSave();
+    res.json({ ok: true, transaction: tx, verification, approved: true });
+    return;
+  }
+
+  store.scheduleSave();
+  res.json({ ok: true, transaction: tx, verification, approved: false });
+});
+
+app.post('/api/admin/transactions/:id/approve', requireAdmin, async (req, res) => {
   const adminUser = (req as express.Request & { authUser: UserProfile }).authUser;
   const tx = store.transactions.find((t) => t.id === req.params.id);
   if (!tx) {
@@ -4314,31 +4604,52 @@ app.post('/api/admin/transactions/:id/approve', requireAdmin, (req, res) => {
     res.status(400).json({ error: `Transaction is already ${tx.status}` });
     return;
   }
-  tx.status = 'completed';
-  tx.reviewedBy = adminUser.id;
-  tx.reviewedAt = Date.now();
+
+  const forceApprove = req.body?.forceApprove === true;
+  if (tx.paymentMethod === 'crypto' && tx.txHash && !tx.onChainVerified && !forceApprove) {
+    const chainMatch = USDT_SUPPORTED_CHAINS.find(
+      (c) => c.networkLabel === tx.cryptoNetwork || c.id === tx.cryptoNetwork
+    );
+    const chain: UsdtChainId = chainMatch?.id || store.paymentSettings.activeChain;
+    const adminWallet = store.getAdminTreasuryWallet();
+    const expectedRecipient =
+      tx.walletAddress || adminWallet.chainAddresses?.[chain] || adminWallet.address;
+    const verification = await verifyUsdtTransactionOnChain({
+      chain,
+      txHash: tx.txHash,
+      expectedRecipient,
+      minAmountUsdt: Number(tx.cryptoAmount || tx.amountUsd),
+      expectedSender: tx.senderAddress,
+    });
+    applyOnChainMetadataToTx(tx, verification);
+    if (verification.outcome !== 'verified') {
+      store.scheduleSave();
+      res.status(400).json({
+        error: `${verification.message} (Use Force Approve to override manually.)`,
+        canForceApprove: true,
+        verification,
+      });
+      return;
+    }
+  } else if (forceApprove && !tx.onChainVerified) {
+    tx.verificationMessage = 'Manually approved by administrator override.';
+  }
+
   if (typeof req.body?.adminNote === 'string') {
     tx.adminNote = req.body.adminNote.trim().slice(0, 200);
   }
   if (tx.paymentMethod === 'crypto') {
-    const adminWallet = store.getAdminTreasuryWallet();
-    adminWallet.balanceUsdt = roundUsdt(adminWallet.balanceUsdt + tx.amountUsd);
-    adminWallet.totalReceivedUsdt = roundUsdt(adminWallet.totalReceivedUsdt + tx.amountUsd);
-    adminWallet.updatedAt = Date.now();
-    emitWalletUpdate(ADMIN_TREASURY_ID);
+    finalizeVerifiedCryptoTransaction(tx, adminUser.id);
+  } else {
+    tx.status = 'completed';
+    tx.reviewedBy = adminUser.id;
+    tx.reviewedAt = Date.now();
+    const u = store.users.get(tx.userId);
+    if (u) {
+      applyPaymentBenefits(u, tx.plan);
+    }
   }
-  const u = store.users.get(tx.userId);
-  if (u) {
-    applyPaymentBenefits(u, tx.plan);
-    pushUserNotification({
-      recipientUserId: u.id,
-      category: 'system',
-      priority: 'important',
-      title: 'USDT Payment Approved!',
-      message: `Your ${tx.cryptoAmount || tx.amountUsd.toFixed(2)} USDT payment was verified. Benefits & bonus coins are now active!`,
-      targetView: 'profile',
-    });
-  }
+  store.scheduleSave();
   res.json({ ok: true, transaction: tx });
 });
 
@@ -4413,7 +4724,66 @@ void broadcastToRoom;
 // 7. SERVER & VITE INTEGRATION
 // ==========================================
 
+async function pollPendingOnChainCrypto() {
+  const pendingDeposits = store.usdtTransfers
+    .filter((t) => t.type === 'deposit_external' && t.status === 'pending' && !t.onChainVerified)
+    .slice(0, 5);
+  const pendingTxs = store.transactions
+    .filter(
+      (t) =>
+        t.paymentMethod === 'crypto' &&
+        t.status === 'pending' &&
+        Boolean(t.txHash) &&
+        !t.onChainVerified
+    )
+    .slice(0, 5);
+
+  let changed = false;
+  for (const dep of pendingDeposits) {
+    const v = await verifyExternalDepositOnChain(dep);
+    applyOnChainMetadataToTransfer(dep, v);
+    if (v.outcome === 'verified' && store.paymentSettings.autoApproveCrypto) {
+      finalizeVerifiedDeposit(dep, 'onchain_auto_verifier');
+      changed = true;
+    } else if (v.outcome === 'verified' || v.confirmations > 0) {
+      emitWalletUpdate(dep.toOwnerId);
+      changed = true;
+    }
+  }
+
+  for (const tx of pendingTxs) {
+    if (!tx.txHash) continue;
+    const chainMatch = USDT_SUPPORTED_CHAINS.find(
+      (c) => c.networkLabel === tx.cryptoNetwork || c.id === tx.cryptoNetwork
+    );
+    const chain: UsdtChainId = chainMatch?.id || store.paymentSettings.activeChain;
+    const adminWallet = store.getAdminTreasuryWallet();
+    const expectedRecipient =
+      tx.walletAddress || adminWallet.chainAddresses?.[chain] || adminWallet.address;
+    const v = await verifyUsdtTransactionOnChain({
+      chain,
+      txHash: tx.txHash,
+      expectedRecipient,
+      minAmountUsdt: Number(tx.cryptoAmount || tx.amountUsd),
+      expectedSender: tx.senderAddress,
+    });
+    applyOnChainMetadataToTx(tx, v);
+    if (v.outcome === 'verified' && store.paymentSettings.autoApproveCrypto) {
+      finalizeVerifiedCryptoTransaction(tx, 'onchain_auto_verifier');
+      changed = true;
+    } else if (v.outcome === 'verified' || v.confirmations > 0) {
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    store.scheduleSave();
+  }
+}
+
 async function bootstrap() {
+  await store.initPersistence();
+
   const httpServer = http.createServer(app);
   attachWebSocketServer(httpServer);
 
@@ -4457,12 +4827,21 @@ async function bootstrap() {
     console.log(`Play Hive server running at http://0.0.0.0:${PORT}`);
   });
 
-  const handleShutdown = () => {
-    store.saveNow();
+  const onChainPollTimer = setInterval(() => {
+    void pollPendingOnChainCrypto().catch(() => {});
+  }, 45_000);
+
+  const handleShutdown = async () => {
+    clearInterval(onChainPollTimer);
+    await store.flushPersistence().catch(() => {});
     process.exit(0);
   };
-  process.once('SIGINT', handleShutdown);
-  process.once('SIGTERM', handleShutdown);
+  process.once('SIGINT', () => {
+    void handleShutdown();
+  });
+  process.once('SIGTERM', () => {
+    void handleShutdown();
+  });
 }
 
 bootstrap();

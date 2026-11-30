@@ -839,30 +839,67 @@ export const RoomWorkspace: React.FC<Props> = ({
               </div>
 
               <div className="max-w-md mx-auto divide-y divide-slate-200 dark:divide-white/10 rounded-xl border border-slate-200 dark:border-white/10 overflow-hidden">
-                {room.participants.map((p) => {
-                  const won = room.winnerIds.includes(p.userId);
-                  return (
-                    <div
-                      key={p.userId}
-                      className="px-4 py-3 flex items-center justify-between bg-slate-50 dark:bg-[#13244A]"
-                    >
-                      <div className="flex items-center gap-3">
-                        <AvatarBadge avatarId={p.avatarId} frameId={p.equippedFrame} username={p.username} size="sm" />
-                        <div>
-                          <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                            {p.username}
-                          </div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400">
-                            {won ? '+120 XP · +50 Coins' : '+40 XP · +10 Coins'}
+                {(() => {
+                  const ludoFinishOrder =
+                    room.gameId === 'ludo' &&
+                    room.gameState &&
+                    typeof room.gameState === 'object' &&
+                    Array.isArray((room.gameState as LudoState).finishedOrder)
+                      ? (room.gameState as LudoState).finishedOrder!
+                      : [];
+                  const sortedParticipants =
+                    ludoFinishOrder.length > 0
+                      ? [...room.participants].sort((a, b) => {
+                          const ia = ludoFinishOrder.indexOf(a.userId);
+                          const ib = ludoFinishOrder.indexOf(b.userId);
+                          const ra = ia === -1 ? 999 : ia;
+                          const rb = ib === -1 ? 999 : ib;
+                          return ra - rb;
+                        })
+                      : room.participants;
+                  return sortedParticipants.map((p, idx) => {
+                    const won = room.winnerIds.includes(p.userId);
+                    const finishIdx = ludoFinishOrder.indexOf(p.userId);
+                    const rankNum = finishIdx >= 0 ? finishIdx + 1 : ludoFinishOrder.length > 0 ? idx + 1 : 0;
+                    return (
+                      <div
+                        key={p.userId}
+                        className="px-4 py-3 flex items-center justify-between bg-slate-50 dark:bg-[#13244A]"
+                      >
+                        <div className="flex items-center gap-3">
+                          {rankNum > 0 && (
+                            <span
+                              className={`w-6 h-6 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 ${
+                                rankNum === 1
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : rankNum === 2
+                                  ? 'bg-slate-300 text-slate-900'
+                                  : rankNum === 3
+                                  ? 'bg-amber-700 text-white'
+                                  : 'bg-slate-700 text-slate-200'
+                              }`}
+                            >
+                              #{rankNum}
+                            </span>
+                          )}
+                          <AvatarBadge avatarId={p.avatarId} frameId={p.equippedFrame} username={p.username} size="sm" />
+                          <div>
+                            <div className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <span>{p.username}</span>
+                              {won && <Crown className="w-3.5 h-3.5 text-amber-400" />}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                              {won ? '+120 XP · +50 Coins' : '+40 XP · +10 Coins'}
+                            </div>
                           </div>
                         </div>
+                        <span className="font-mono font-bold text-sm text-amber-400">
+                          {p.score} pts
+                        </span>
                       </div>
-                      <span className="font-mono font-bold text-sm text-amber-400">
-                        {p.score} pts
-                      </span>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
 
               {isHost && !(room.entryFeeUsdt && room.entryFeeUsdt > 0) && (

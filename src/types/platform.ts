@@ -665,6 +665,7 @@ export interface LudoState {
   matchDeadline: number | null;
   scores: Record<string, number>;
   missedTurns: Record<string, number>;
+  finishedOrder?: string[];
 }
 
 export interface SnakeEntity {

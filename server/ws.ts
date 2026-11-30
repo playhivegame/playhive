@@ -624,6 +624,7 @@ export function finalizeRoomMatch(room: GameRoom, winnerIds: string[], scoresByU
     }
   }
 
+  store.scheduleSave();
   broadcastToRoom(room.id, 'room:state', room);
   broadcastRoomsSnapshot();
 }

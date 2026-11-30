@@ -67,6 +67,103 @@ describe('Ludo engine', () => {
       expect(moved.state.pawns.u1[0].progress).toBe(0);
     }
   });
+
+  it('waits for minimum 3 players to finish in 4-player Classic Solo before ending match', () => {
+    const state = createLudoState(['p1', 'p2', 'p3', 'p4'], 'solo', undefined, 'classic');
+
+    // Position p1, p2, p3 each 1 step away from winning all 4 pawns; p4 further back
+    state.pawns.p1 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 56 },
+      { id: 2, progress: 56 },
+      { id: 3, progress: 55 },
+    ];
+    state.pawns.p2 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 56 },
+      { id: 2, progress: 56 },
+      { id: 3, progress: 55 },
+    ];
+    state.pawns.p3 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 56 },
+      { id: 2, progress: 56 },
+      { id: 3, progress: 55 },
+    ];
+    state.pawns.p4 = [
+      { id: 0, progress: 10 },
+      { id: 1, progress: -1 },
+      { id: 2, progress: -1 },
+      { id: 3, progress: -1 },
+    ];
+
+    // 1st player (p1) finishes all 4 pawns -> match MUST continue
+    state.currentTurnIndex = 0;
+    state.hasRolled = true;
+    state.diceValue = 1;
+    const res1 = moveLudoPawn(state, 'p1', 3);
+    expect(res1.ok).toBe(true);
+    expect(res1.finished).toBeFalsy();
+    expect(res1.state.winnerUserId).toBeNull();
+    expect(res1.state.finishedOrder).toEqual(['p1']);
+    expect(res1.state.playerOrder[res1.state.currentTurnIndex]).toBe('p2');
+
+    // 2nd player (p2) finishes all 4 pawns -> match MUST still continue
+    const s2 = {
+      ...res1.state,
+      currentTurnIndex: 1,
+      hasRolled: true,
+      diceValue: 1,
+    };
+    const res2 = moveLudoPawn(s2, 'p2', 3);
+    expect(res2.ok).toBe(true);
+    expect(res2.finished).toBeFalsy();
+    expect(res2.state.winnerUserId).toBeNull();
+    expect(res2.state.finishedOrder).toEqual(['p1', 'p2']);
+    expect(res2.state.playerOrder[res2.state.currentTurnIndex]).toBe('p3');
+
+    // When p4 rolls no legal move, turn rotation MUST skip already-finished p1 and p2
+    const sAfterP4 = {
+      ...res2.state,
+      currentTurnIndex: 3,
+      hasRolled: true,
+      diceValue: 2,
+    };
+    const resP4 = moveLudoPawn(sAfterP4, 'p4', 0);
+    expect(resP4.ok).toBe(true);
+    expect(resP4.state.playerOrder[resP4.state.currentTurnIndex]).toBe('p3');
+
+    // 3rd player (p3) finishes all 4 pawns -> match NOW concludes with ranked order!
+    const s3 = {
+      ...resP4.state,
+      currentTurnIndex: 2,
+      hasRolled: true,
+      diceValue: 1,
+    };
+    const res3 = moveLudoPawn(s3, 'p3', 3);
+    expect(res3.ok).toBe(true);
+    expect(res3.finished).toBe(true);
+    expect(res3.state.winnerUserId).toBe('p1');
+    expect(res3.state.finishedOrder).toEqual(['p1', 'p2', 'p3', 'p4']);
+  });
+
+  it('ends immediately on 1st finisher in 2-player Classic Solo', () => {
+    const state = createLudoState(['p1', 'p2'], 'solo', undefined, 'classic');
+    state.pawns.p1 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 56 },
+      { id: 2, progress: 56 },
+      { id: 3, progress: 55 },
+    ];
+    state.currentTurnIndex = 0;
+    state.hasRolled = true;
+    state.diceValue = 1;
+    const res = moveLudoPawn(state, 'p1', 3);
+    expect(res.ok).toBe(true);
+    expect(res.finished).toBe(true);
+    expect(res.state.winnerUserId).toBe('p1');
+    expect(res.state.finishedOrder).toEqual(['p1', 'p2']);
+  });
 });
 
 describe('Snake Arena engine', () => {
