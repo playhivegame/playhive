@@ -16,6 +16,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        includeManifestIcons: false,
         manifest: {
           id: '/',
           name: 'Play Hive — Cross-Platform Multiplayer Arcade',
