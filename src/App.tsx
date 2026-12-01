@@ -697,7 +697,11 @@ export default function App() {
     if (!nextBot) return;
 
     const delay =
-      activeRoom.gameId === 'ludo' && nextBot.payload.type === 'roll' ? 600 : 520;
+      activeRoom.gameId === 'ludo'
+        ? nextBot.payload.type === 'roll'
+          ? 620
+          : 720
+        : 520;
     const timer = setTimeout(() => {
       setActiveRoom((cur) => {
         if (!cur || !isOfflineRoomId(cur.id) || cur.lifecycle !== 'GAME_STARTED' || cur.paused) {

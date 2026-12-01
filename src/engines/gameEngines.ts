@@ -361,6 +361,32 @@ export function getMovableLudoPawnIds(state: LudoState, userId: string, dice: nu
     .map((p) => p.id);
 }
 
+export function getAutoMovableLudoPawnId(state: LudoState, userId: string): number | null {
+  if (state.winnerUserId) return null;
+  if (state.playerOrder[state.currentTurnIndex] !== userId) return null;
+  if (!state.hasRolled || state.diceValue === null) return null;
+  if (state.playMode !== 'team' && isLudoPlayerFinished(state, userId)) return null;
+
+  const movableIds = getMovableLudoPawnIds(state, userId, state.diceValue);
+  if (movableIds.length === 0) return null;
+  if (movableIds.length === 1) return movableIds[0];
+
+  const targetOwnerId = getLudoControllableOwnerId(state, userId);
+  const pawns = state.pawns[targetOwnerId] || [];
+  const movablePawns = movableIds
+    .map((id) => pawns.find((p) => p.id === id))
+    .filter((p): p is LudoPawn => Boolean(p));
+
+  if (movablePawns.length === 0) return null;
+  const firstProgress = movablePawns[0].progress;
+  // Auto-play when all movable pawns sit on the exact same active board tile (identical move)
+  if (firstProgress >= 0 && movablePawns.every((p) => p.progress === firstProgress)) {
+    return movablePawns[0].id;
+  }
+
+  return null;
+}
+
 export function rollLudoDice(
   state: LudoState,
   userId: string,
@@ -444,19 +470,28 @@ export function rollLudoDice(
   const targetOwnerId = getLudoControllableOwnerId(state, userId);
   const assisting = targetOwnerId !== userId;
 
+  const nextState: LudoState = {
+    ...state,
+    diceValue: dice,
+    hasRolled: true,
+    consecutiveSixes,
+    turnDeadline: now + state.turnSeconds * 1000,
+    lastEvent: assisting
+      ? `Rolled a ${dice}! Assisting partner — choose a highlighted pawn.`
+      : `Rolled a ${dice}! Choose a highlighted pawn.`,
+    lastEventType: 'roll',
+  };
+
+  const autoPawnId = getAutoMovableLudoPawnId(nextState, userId);
+  if (autoPawnId !== null) {
+    nextState.lastEvent = assisting
+      ? `Rolled a ${dice}! Auto-moving partner's pawn #${autoPawnId + 1}...`
+      : `Rolled a ${dice}! Auto-moving pawn #${autoPawnId + 1}...`;
+  }
+
   return {
     ok: true,
-    state: {
-      ...state,
-      diceValue: dice,
-      hasRolled: true,
-      consecutiveSixes,
-      turnDeadline: now + state.turnSeconds * 1000,
-      lastEvent: assisting
-        ? `Rolled a ${dice}! Assisting partner — choose a highlighted pawn.`
-        : `Rolled a ${dice}! Choose a highlighted pawn.`,
-      lastEventType: 'roll',
-    },
+    state: nextState,
   };
 }
 

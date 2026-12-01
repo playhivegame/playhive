@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Crown, Shield, Users } from 'lucide-react';
 import type { LudoState, RoomParticipant } from '../../types/platform';
+import {
+  getAutoMovableLudoPawnId,
+  getLudoControllableOwnerId,
+  getMovableLudoPawnIds,
+} from '../../engines/gameEngines';
 import { soundFx } from '../../utils/sound';
 import { LudoDice3D } from './LudoDice3D';
 
@@ -237,6 +242,7 @@ export const LudoBoard: React.FC<Props> = ({
   const hopCountRef = useRef(0);
   const lastEventRef = useRef<string>(state.lastEvent);
   const lastRollSigRef = useRef<string>('');
+  const lastAutoMoveSigRef = useRef<string>('');
   const localRollTsRef = useRef<number>(0);
 
   const [visualProgress, setVisualProgress] = useState<Record<string, number>>(() => {
@@ -248,6 +254,7 @@ export const LudoBoard: React.FC<Props> = ({
     }
     return init;
   });
+  const [justSteppedKeys, setJustSteppedKeys] = useState<Record<string, boolean>>({});
 
   const currentTurnUserId = state.playerOrder[state.currentTurnIndex];
   const turnColor: LudoColor = state.colors[currentTurnUserId] || 'yellow';
@@ -304,76 +311,121 @@ export const LudoBoard: React.FC<Props> = ({
     }
   }, [state.lastEvent, state.lastEventType, state.winnerUserId]);
 
+  const isAnyPawnStepping =
+    Object.values(justSteppedKeys).some(Boolean) ||
+    state.playerOrder.some((uid) =>
+      (state.pawns[uid] || []).some((p) => {
+        const cur = visualProgress[`${uid}_${p.id}`];
+        return cur === undefined || cur !== p.progress;
+      })
+    );
+
   // Step pawn movement strictly one box at a time with bouncy hop & ascending woodblock pop
   useEffect(() => {
-    let needsStep = false;
+    let needsStep = Object.values(justSteppedKeys).some(Boolean);
+    let anyForwardPending = false;
     for (const uid of state.playerOrder) {
       for (const p of state.pawns[uid] || []) {
         const key = `${uid}_${p.id}`;
         const cur = visualProgress[key];
-        if (cur === undefined || (cur !== p.progress && p.progress >= 0)) {
+        if (cur === undefined || cur !== p.progress) {
           needsStep = true;
-          break;
         }
-        if (p.progress === -1 && cur !== -1) {
-          needsStep = true;
-          break;
+        if (cur !== undefined && cur < p.progress) {
+          anyForwardPending = true;
         }
       }
-      if (needsStep) break;
     }
     if (!needsStep) {
       hopCountRef.current = 0;
       return;
     }
 
+    const tickMs = anyForwardPending && hopCountRef.current === 0 ? 30 : 165;
+
     const timer = setTimeout(() => {
-      setVisualProgress((prev) => {
-        const next = { ...prev };
-        let stepped = false;
-        for (const uid of state.playerOrder) {
-          for (const p of state.pawns[uid] || []) {
-            const key = `${uid}_${p.id}`;
-            const cur = next[key];
-            if (cur === undefined) {
-              next[key] = p.progress;
-            } else if (p.progress === -1 && cur !== -1) {
+      const next: Record<string, number> = { ...visualProgress };
+      const nextJustStepped: Record<string, boolean> = {};
+      let stepped = false;
+
+      // Delay resetting captured pawns until attacking pawns finish hopping onto their tile
+      for (const uid of state.playerOrder) {
+        for (const p of state.pawns[uid] || []) {
+          const key = `${uid}_${p.id}`;
+          const cur = next[key];
+          if (cur === undefined) {
+            next[key] = p.progress;
+          } else if (cur < p.progress) {
+            next[key] = cur === -1 ? 0 : cur + 1;
+            nextJustStepped[key] = true;
+            stepped = true;
+          } else if (p.progress === -1 && cur !== -1) {
+            if (!anyForwardPending) {
               next[key] = -1;
-            } else if (cur < p.progress) {
-              next[key] = cur === -1 ? 0 : cur + 1;
-              stepped = true;
-            } else if (cur > p.progress) {
-              next[key] = p.progress;
             }
+          } else if (cur > p.progress) {
+            next[key] = p.progress;
           }
         }
-        if (stepped) {
-          soundFx.ludoStep(hopCountRef.current);
-          hopCountRef.current += 1;
-        }
-        return next;
-      });
-    }, 165);
+      }
+
+      if (stepped) {
+        soundFx.ludoStep(hopCountRef.current);
+        hopCountRef.current += 1;
+      }
+      setVisualProgress(next);
+      setJustSteppedKeys(nextJustStepped);
+    }, tickMs);
 
     return () => clearTimeout(timer);
-  }, [state.playerOrder, state.pawns, visualProgress]);
+  }, [state.playerOrder, state.pawns, visualProgress, justSteppedKeys]);
 
-  const myOwnPawns = state.pawns[currentUserId] || [];
-  const partnerId =
-    state.playMode === 'team' && state.teams
-      ? state.playerOrder.find((uid) => uid !== currentUserId && state.teams?.[uid] === state.teams?.[currentUserId]) || null
-      : null;
-  const controllableOwnerId =
-    state.playMode === 'team' && myOwnPawns.length > 0 && myOwnPawns.every((p) => p.progress === 56) && partnerId
-      ? partnerId
-      : currentUserId;
-
+  const controllableOwnerId = getLudoControllableOwnerId(state, currentUserId);
   const movablePawnIds =
     isMyTurn && state.hasRolled && state.diceValue !== null
-      ? (state.pawns[controllableOwnerId] || [])
-          .filter((p) => (p.progress === -1 ? state.diceValue === 6 : p.progress + state.diceValue! <= 56))
-          .map((p) => p.id)
+      ? getMovableLudoPawnIds(state, currentUserId, state.diceValue)
       : [];
+  const autoMovablePawnId = isMyTurn ? getAutoMovableLudoPawnId(state, currentUserId) : null;
+  const currentRollSig =
+    state.hasRolled && state.diceValue !== null
+      ? `${currentTurnUserId}|${state.diceValue}|${state.consecutiveSixes}|${state.turnDeadline}|${state.lastEvent}`
+      : '';
+
+  // Ludo King Auto-Play: automatically move tile-to-tile when only 1 pawn choice exists
+  useEffect(() => {
+    if (!state.hasRolled || state.diceValue === null) {
+      lastAutoMoveSigRef.current = '';
+      return;
+    }
+    if (!isMyTurn || autoMovablePawnId === null || isAnyPawnStepping) {
+      return;
+    }
+    if (!currentRollSig || lastAutoMoveSigRef.current === currentRollSig) {
+      return;
+    }
+
+    const elapsedSinceLocalRoll = Date.now() - localRollTsRef.current;
+    const delayMs =
+      elapsedSinceLocalRoll >= 0 && elapsedSinceLocalRoll < 1200
+        ? Math.max(220, 680 - elapsedSinceLocalRoll)
+        : 520;
+
+    const timer = setTimeout(() => {
+      if (lastAutoMoveSigRef.current === currentRollSig) return;
+      lastAutoMoveSigRef.current = currentRollSig;
+      onMovePawn(autoMovablePawnId);
+    }, delayMs);
+
+    return () => clearTimeout(timer);
+  }, [
+    isMyTurn,
+    state.hasRolled,
+    state.diceValue,
+    autoMovablePawnId,
+    isAnyPawnStepping,
+    currentRollSig,
+    onMovePawn,
+  ]);
 
   const handleRoll = () => {
     if (!canRoll) return;
@@ -386,6 +438,9 @@ export const LudoBoard: React.FC<Props> = ({
 
   const handlePawnClick = (pawnId: number) => {
     if (!movablePawnIds.includes(pawnId)) return;
+    if (currentRollSig) {
+      lastAutoMoveSigRef.current = currentRollSig;
+    }
     onMovePawn(pawnId);
   };
 
@@ -430,7 +485,7 @@ export const LudoBoard: React.FC<Props> = ({
         shownProgress,
         isYard: shownProgress === -1,
         movable: uid === controllableOwnerId && movablePawnIds.includes(p.id),
-        stepping: shownProgress !== p.progress,
+        stepping: shownProgress !== p.progress || Boolean(justSteppedKeys[key]),
       });
     }
   }
@@ -518,7 +573,11 @@ export const LudoBoard: React.FC<Props> = ({
             }}
           >
             {state.hasRolled
-              ? `Rolled ${state.diceValue} · Pick a Pawn`
+              ? isMyTurn
+                ? autoMovablePawnId !== null
+                  ? `Rolled ${state.diceValue} · Auto-moving...`
+                  : `Rolled ${state.diceValue} · Pick a Pawn`
+                : `Rolled ${state.diceValue} · ${turnPlayer?.username || 'Player'} moving...`
               : canRoll
               ? 'Click Dice to Roll'
               : `Waiting for ${turnPlayer?.username || 'Player'}`}
@@ -706,7 +765,7 @@ export const LudoBoard: React.FC<Props> = ({
 
           {/* Sculpted Ludo King Pawns Layer — strictly ABOVE board & gold border with zero edge clipping */}
           <div className="absolute inset-0 pointer-events-none z-30 overflow-visible">
-            {renderedPawns.map((p, idx) => {
+            {renderedPawns.map((p) => {
               const sameCell = renderedPawns.filter(
                 (o) => Math.abs(o.row - p.row) < 0.05 && Math.abs(o.col - p.col) < 0.05
               );
@@ -725,7 +784,7 @@ export const LudoBoard: React.FC<Props> = ({
 
               return (
                 <button
-                  key={`${p.userId}_${p.pawnId}_${idx}`}
+                  key={`${p.userId}_${p.pawnId}`}
                   type="button"
                   disabled={!p.movable}
                   onClick={() => handlePawnClick(p.pawnId)}

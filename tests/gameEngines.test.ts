@@ -4,6 +4,7 @@ import {
   createLudoState,
   createSnakeArenaState,
   createTicTacToeState,
+  getAutoMovableLudoPawnId,
   moveLudoPawn,
   pickTicTacToeBotMove,
   rollLudoDice,
@@ -163,6 +164,96 @@ describe('Ludo engine', () => {
     expect(res.finished).toBe(true);
     expect(res.state.winnerUserId).toBe('p1');
     expect(res.state.finishedOrder).toEqual(['p1', 'p2']);
+  });
+
+  it('auto-selects the only movable pawn like Ludo King and defers when distinct choices exist', () => {
+    const solo = createLudoState(['p1', 'p2'], 'solo', undefined, 'classic');
+    solo.currentTurnIndex = 0;
+    solo.hasRolled = true;
+
+    // Case 1: Only 1 pawn out on board and dice < 6 -> auto-moves that pawn
+    solo.pawns.p1 = [
+      { id: 0, progress: -1 },
+      { id: 1, progress: 12 },
+      { id: 2, progress: -1 },
+      { id: 3, progress: -1 },
+    ];
+    solo.diceValue = 4;
+    expect(getAutoMovableLudoPawnId(solo, 'p1')).toBe(1);
+
+    // Case 2: 1 pawn out and dice is 6 (can either deploy yard pawn or move active pawn) -> manual choice
+    solo.diceValue = 6;
+    expect(getAutoMovableLudoPawnId(solo, 'p1')).toBeNull();
+
+    // Case 3: All 4 pawns in yard on a 6 -> manual choice among yard pawns
+    solo.pawns.p1 = [
+      { id: 0, progress: -1 },
+      { id: 1, progress: -1 },
+      { id: 2, progress: -1 },
+      { id: 3, progress: -1 },
+    ];
+    solo.diceValue = 6;
+    expect(getAutoMovableLudoPawnId(solo, 'p1')).toBeNull();
+
+    // Case 4: 3 pawns at Home (56) and 1 pawn left in yard on a 6 -> only 1 pawn can move -> auto-moves
+    solo.pawns.p1 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 56 },
+      { id: 2, progress: 18 },
+      { id: 3, progress: 56 },
+    ];
+    solo.pawns.p1[2].progress = -1;
+    solo.diceValue = 6;
+    expect(getAutoMovableLudoPawnId(solo, 'p1')).toBe(2);
+
+    // Case 5: Two pawns stacked on exact same board tile and others finished -> identical move -> auto-moves
+    solo.pawns.p1 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 22 },
+      { id: 2, progress: 22 },
+      { id: 3, progress: 56 },
+    ];
+    solo.diceValue = 3;
+    expect(getAutoMovableLudoPawnId(solo, 'p1')).toBe(1);
+
+    // Case 6: Two pawns on different board tiles -> manual choice
+    solo.pawns.p1[2].progress = 25;
+    solo.diceValue = 3;
+    expect(getAutoMovableLudoPawnId(solo, 'p1')).toBeNull();
+
+    // Case 7: Near goal, only 1 pawn doesn't overshoot 56 -> auto-moves
+    solo.pawns.p1 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 53 },
+      { id: 2, progress: 55 },
+      { id: 3, progress: -1 },
+    ];
+    solo.diceValue = 3;
+    expect(getAutoMovableLudoPawnId(solo, 'p1')).toBe(1);
+
+    // Case 8: Team 2v2 partner-assist auto-move when player's own 4 pawns are all at Home (56)
+    const team = createLudoState(['p1', 'p2', 'p3', 'p4'], 'team', {
+      p1: 'A',
+      p3: 'A',
+      p2: 'B',
+      p4: 'B',
+    });
+    team.currentTurnIndex = 0; // p1
+    team.hasRolled = true;
+    team.diceValue = 5;
+    team.pawns.p1 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 56 },
+      { id: 2, progress: 56 },
+      { id: 3, progress: 56 },
+    ];
+    team.pawns.p3 = [
+      { id: 0, progress: 56 },
+      { id: 1, progress: 56 },
+      { id: 2, progress: 56 },
+      { id: 3, progress: 40 },
+    ];
+    expect(getAutoMovableLudoPawnId(team, 'p1')).toBe(3);
   });
 });
 
