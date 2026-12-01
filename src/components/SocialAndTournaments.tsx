@@ -1717,7 +1717,7 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
           )}
 
           {/* Player Multi-Chain USDT Wallet (USDT-Only: Receive + QR, Send + Password, Deposit, Security & Ledger) */}
-          {usdtWallet && (
+          {paymentConfig?.showCryptoWallet !== false && usdtWallet && (
             <>
             <div
               ref={walletSectionRef}

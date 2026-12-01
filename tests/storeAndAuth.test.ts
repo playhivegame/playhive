@@ -7,6 +7,7 @@ import {
   store,
   verifyPassword,
 } from '../server/store.ts';
+import { createRoomOnServer } from '../server/ws.ts';
 
 describe('Password hashing & verification', () => {
   it('verifies matching password and rejects wrong password', () => {
@@ -86,6 +87,76 @@ describe('Store tokens & USDT escrow math', () => {
       expect(DEFAULT_WALLET_PROMO.buttonUrl).toMatch(/^https:\/\//);
     } finally {
       store.paymentSettings.walletPromo = prevPromo;
+    }
+  });
+
+  it('exposes and enforces entryFeeMatchesEnabled and showCryptoWallet while keeping free private rooms working', () => {
+    const prevEntryFee = store.paymentSettings.entryFeeMatchesEnabled;
+    const prevShowWallet = store.paymentSettings.showCryptoWallet;
+    const testUser = {
+      id: 'usr_test_toggle_host',
+      username: 'ToggleHostBee',
+      isGuest: false,
+      role: 'player' as const,
+      status: 'active' as const,
+      avatarId: 'bee_ace',
+      bio: 'Test host',
+      platform: 'web' as const,
+      xp: 0,
+      level: 1,
+      coins: 100,
+      subscription: 'premium' as const,
+      cosmeticsOwned: ['frame_honeycomb'],
+      equippedFrame: 'frame_honeycomb',
+      stats: { matchesPlayed: 0, wins: 0, losses: 0, draws: 0, winStreak: 0, bestStreak: 0 },
+      achievements: [],
+      lastDailyClaimAt: null,
+      createdAt: Date.now(),
+      onlineStatus: 'online' as const,
+    };
+    const prevWallet = store.usdtWallets.get(testUser.id);
+    const createdRoomIds: string[] = [];
+
+    store.users.set(testUser.id, testUser);
+    const wallet = store.getOrCreateUsdtWallet(testUser.id);
+    wallet.balanceUsdt = 50;
+
+    try {
+      expect(store.getPublicPaymentConfig().entryFeeMatchesEnabled).toBe(true);
+      expect(store.getPublicPaymentConfig().showCryptoWallet).toBe(true);
+
+      store.paymentSettings.entryFeeMatchesEnabled = false;
+      store.paymentSettings.showCryptoWallet = false;
+
+      const cfgOff = store.getPublicPaymentConfig();
+      expect(cfgOff.entryFeeMatchesEnabled).toBe(false);
+      expect(cfgOff.showCryptoWallet).toBe(false);
+
+      const paidAttempt = createRoomOnServer(testUser.id, 'ludo', false, 2, 'classic', 'solo', {
+        entryFeeUsdt: 5,
+      });
+      expect(paidAttempt.ok).toBe(false);
+      expect(paidAttempt.error).toMatch(/turned off/i);
+
+      const freePrivateAttempt = createRoomOnServer(testUser.id, 'ludo', false, 2, 'classic', 'solo', {
+        entryFeeUsdt: 0,
+      });
+      expect(freePrivateAttempt.ok).toBe(true);
+      expect(freePrivateAttempt.room?.isPublic).toBe(false);
+      expect(freePrivateAttempt.room?.entryFeeUsdt ?? 0).toBe(0);
+      if (freePrivateAttempt.room?.id) createdRoomIds.push(freePrivateAttempt.room.id);
+    } finally {
+      for (const roomId of createdRoomIds) {
+        store.rooms.delete(roomId);
+      }
+      if (prevWallet) {
+        store.usdtWallets.set(testUser.id, prevWallet);
+      } else {
+        store.usdtWallets.delete(testUser.id);
+      }
+      store.users.delete(testUser.id);
+      store.paymentSettings.entryFeeMatchesEnabled = prevEntryFee;
+      store.paymentSettings.showCryptoWallet = prevShowWallet;
     }
   });
 });

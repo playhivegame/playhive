@@ -408,6 +408,8 @@ class PlatformStore {
 
   paymentSettings: PaymentSettings = {
     showPaymentMethods: true,
+    showCryptoWallet: true,
+    entryFeeMatchesEnabled: true,
     cryptoEnabled: true,
     standardEnabled: true,
     autoApproveCrypto: false,
@@ -1078,6 +1080,8 @@ class PlatformStore {
     };
     return {
       showPaymentMethods: this.paymentSettings.showPaymentMethods,
+      showCryptoWallet: this.paymentSettings.showCryptoWallet !== false,
+      entryFeeMatchesEnabled: this.paymentSettings.entryFeeMatchesEnabled !== false,
       cryptoEnabled: this.paymentSettings.showPaymentMethods && this.paymentSettings.cryptoEnabled,
       standardEnabled: this.paymentSettings.showPaymentMethods && this.paymentSettings.standardEnabled,
       autoValidateWalletPurchase: this.paymentSettings.autoValidateWalletPurchase,

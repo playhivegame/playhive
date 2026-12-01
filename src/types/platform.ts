@@ -569,6 +569,8 @@ export interface WalletPromotionConfig {
 
 export interface PaymentSettings {
   showPaymentMethods: boolean;
+  showCryptoWallet?: boolean;
+  entryFeeMatchesEnabled?: boolean;
   cryptoEnabled: boolean;
   standardEnabled: boolean;
   autoApproveCrypto: boolean;
@@ -587,6 +589,8 @@ export interface PaymentSettings {
 
 export interface PublicPaymentConfig {
   showPaymentMethods: boolean;
+  showCryptoWallet?: boolean;
+  entryFeeMatchesEnabled?: boolean;
   cryptoEnabled: boolean;
   standardEnabled: boolean;
   autoValidateWalletPurchase: boolean;

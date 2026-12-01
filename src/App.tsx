@@ -1400,8 +1400,11 @@ export default function App() {
       return;
     }
 
+    const entryFeeMatchesEnabled = paymentConfig?.entryFeeMatchesEnabled !== false;
     const parsedEntryFee =
-      !createPublic && createEntryFeeUsdt.trim() ? Number(createEntryFeeUsdt) : 0;
+      entryFeeMatchesEnabled && !createPublic && createEntryFeeUsdt.trim()
+        ? Number(createEntryFeeUsdt)
+        : 0;
     const isProOrAdmin =
       Boolean(user && !user.isGuest && (user.subscription === 'premium' || user.role === 'admin'));
 
@@ -2452,10 +2455,12 @@ export default function App() {
           const isProViewer = Boolean(
             user && !user.isGuest && (user.subscription === 'premium' || user.role === 'admin')
           );
+          const entryFeeMatchesEnabled = paymentConfig?.entryFeeMatchesEnabled !== false;
           const freeRooms = rooms.filter((r) => !(r.entryFeeUsdt && r.entryFeeUsdt > 0));
           const proOpenPaidRooms = isProViewer
             ? rooms.filter((r) => Boolean(r.entryFeeUsdt && r.entryFeeUsdt > 0))
             : [];
+          const activeMmStake = entryFeeMatchesEnabled ? mmStakeTier : 0;
           const selectedMmGame = games.find((g) => g.id === mmGameId) || games[0];
 
           return (
@@ -2551,7 +2556,11 @@ export default function App() {
                             Pick a game table and stake tier to pair immediately with matching opponents.
                           </p>
                         </div>
-                        {isProViewer ? (
+                        {!entryFeeMatchesEnabled ? (
+                          <span className="text-[11px] text-slate-400">
+                            Free Tables Active (USDT Entry-Fee Matches Paused by Admin)
+                          </span>
+                        ) : isProViewer ? (
                           <span className="text-[11px] font-semibold text-emerald-400">
                             Hive Pro Stake Tables Unlocked
                           </span>
@@ -2600,13 +2609,13 @@ export default function App() {
                         )}
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {(isProViewer ? [0, 1, 5, 10, 25] : [0]).map((tier) => (
+                          {(entryFeeMatchesEnabled && isProViewer ? [0, 1, 5, 10, 25] : [0]).map((tier) => (
                             <button
                               key={tier}
                               type="button"
                               onClick={() => setMmStakeTier(tier)}
                               className={`min-h-[38px] px-3 rounded-xl text-xs font-mono font-bold border cursor-pointer ${
-                                mmStakeTier === tier
+                                activeMmStake === tier
                                   ? tier > 0
                                     ? 'bg-emerald-500 text-slate-950 border-emerald-400'
                                     : 'bg-amber-500 text-slate-950 border-amber-400'
@@ -2621,7 +2630,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            if (mmStakeTier > 0 && isProViewer) {
+                            if (entryFeeMatchesEnabled && activeMmStake > 0 && isProViewer) {
                               setMmWalletPassword('');
                               setShowMmWalletPwd(false);
                               setMmPasswordModalOpen(true);
@@ -2711,7 +2720,7 @@ export default function App() {
                     )}
 
                   {/* Hive Pro Only Open Entry-Fee Private Tables (Strictly Hidden from Visitors, Guests & Free Users) */}
-                  {isProViewer && (
+                  {isProViewer && (entryFeeMatchesEnabled || proOpenPaidRooms.length > 0) && (
                     <section className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -3637,7 +3646,11 @@ export default function App() {
 
               {isOnline && !createPublic && (
                 <div className="p-3.5 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 space-y-3">
-                  {user && !user.isGuest && (user.subscription === 'premium' || user.role === 'admin') ? (
+                  {paymentConfig?.entryFeeMatchesEnabled === false ? (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-300 leading-relaxed">
+                      <strong className="text-emerald-500">Private Match Ready (Free):</strong> USDT entry-fee matches are currently turned off by admin. Your private room will launch normally with a 6-character invite code at no entry cost.
+                    </p>
+                  ) : user && !user.isGuest && (user.subscription === 'premium' || user.role === 'admin') ? (
                     <>
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-emerald-500 dark:text-emerald-400 flex items-center gap-1.5">

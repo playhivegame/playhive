@@ -2456,40 +2456,119 @@ export const AdminDashboard: React.FC<Props> = ({
                           </p>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const nextCfg = {
-                              ...paymentDraft,
-                              showPaymentMethods: !paymentDraft.showPaymentMethods,
-                            };
-                            setPaymentDraft(nextCfg);
-                            const res = await apiCall(
-                              '/api/admin/payment-settings',
-                              'PUT',
-                              nextCfg,
-                              nextCfg.showPaymentMethods
-                                ? 'Payment methods are now visible to players'
-                                : 'Payment methods are now hidden from players'
-                            );
-                            if (res?.publicConfig) onPaymentConfigUpdated?.(res.publicConfig);
-                          }}
-                          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
-                            paymentDraft.showPaymentMethods
-                              ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
-                              : 'bg-slate-200 dark:bg-[#13244A] text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-white/10'
-                          }`}
-                        >
-                          {paymentDraft.showPaymentMethods ? (
-                            <>
-                              <Eye className="w-4 h-4" /> Payment Methods: Shown
-                            </>
-                          ) : (
-                            <>
-                              <EyeOff className="w-4 h-4" /> Payment Methods: Hidden
-                            </>
-                          )}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextEnabled = paymentDraft.entryFeeMatchesEnabled === false;
+                              const nextCfg = {
+                                ...paymentDraft,
+                                entryFeeMatchesEnabled: nextEnabled,
+                              };
+                              setPaymentDraft(nextCfg);
+                              const res = await apiCall(
+                                '/api/admin/payment-settings',
+                                'PUT',
+                                nextCfg,
+                                nextEnabled
+                                  ? 'USDT Entry-Fee Matches are now ON!'
+                                  : 'USDT Entry-Fee Matches turned OFF — Private matches continue free as normal.'
+                              );
+                              if (res?.paymentSettings) setPaymentDraft(res.paymentSettings);
+                              if (res?.publicConfig) onPaymentConfigUpdated?.(res.publicConfig);
+                            }}
+                            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                              paymentDraft.entryFeeMatchesEnabled !== false
+                                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                                : 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-400/30'
+                            }`}
+                            title="Turn all USDT entry-fee matches on or off without affecting free private matches"
+                          >
+                            {paymentDraft.entryFeeMatchesEnabled !== false ? (
+                              <>
+                                <Check className="w-4 h-4" /> Entry-Fee Matches: ON
+                              </>
+                            ) : (
+                              <>
+                                <X className="w-4 h-4" /> Entry-Fee Matches: OFF
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextVisible = paymentDraft.showCryptoWallet === false;
+                              const nextCfg = {
+                                ...paymentDraft,
+                                showCryptoWallet: nextVisible,
+                              };
+                              setPaymentDraft(nextCfg);
+                              const res = await apiCall(
+                                '/api/admin/payment-settings',
+                                'PUT',
+                                nextCfg,
+                                nextVisible
+                                  ? 'Player Crypto Wallet section is now published!'
+                                  : 'Player Crypto Wallet section is now hidden from players.'
+                              );
+                              if (res?.paymentSettings) setPaymentDraft(res.paymentSettings);
+                              if (res?.publicConfig) onPaymentConfigUpdated?.(res.publicConfig);
+                            }}
+                            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                              paymentDraft.showCryptoWallet !== false
+                                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                                : 'bg-slate-200 dark:bg-[#13244A] text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-white/10'
+                            }`}
+                            title="Publish or hide the My USDT Crypto Wallet section for players"
+                          >
+                            {paymentDraft.showCryptoWallet !== false ? (
+                              <>
+                                <Eye className="w-4 h-4" /> Crypto Wallet: Published
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="w-4 h-4" /> Crypto Wallet: Hidden
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextCfg = {
+                                ...paymentDraft,
+                                showPaymentMethods: !paymentDraft.showPaymentMethods,
+                              };
+                              setPaymentDraft(nextCfg);
+                              const res = await apiCall(
+                                '/api/admin/payment-settings',
+                                'PUT',
+                                nextCfg,
+                                nextCfg.showPaymentMethods
+                                  ? 'Payment methods are now visible to players'
+                                  : 'Payment methods are now hidden from players'
+                              );
+                              if (res?.paymentSettings) setPaymentDraft(res.paymentSettings);
+                              if (res?.publicConfig) onPaymentConfigUpdated?.(res.publicConfig);
+                            }}
+                            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                              paymentDraft.showPaymentMethods
+                                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                                : 'bg-slate-200 dark:bg-[#13244A] text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-white/10'
+                            }`}
+                          >
+                            {paymentDraft.showPaymentMethods ? (
+                              <>
+                                <Eye className="w-4 h-4" /> Payment Methods: Shown
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="w-4 h-4" /> Payment Methods: Hidden
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">

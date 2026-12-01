@@ -243,6 +243,12 @@ export function createRoomOnServer(
   const requestedFee = Number(options?.entryFeeUsdt || 0);
   const entryFeeUsdt = Number.isFinite(requestedFee) && requestedFee > 0 ? roundUsdt(requestedFee) : 0;
   if (entryFeeUsdt > 0) {
+    if (store.paymentSettings.entryFeeMatchesEnabled === false) {
+      return {
+        ok: false,
+        error: 'USDT entry-fee matches are currently turned off by admin. Free private matches still work normally.',
+      };
+    }
     if (isPublic) {
       return { ok: false, error: 'Paid USDT entry-fee games must be Private rooms.' };
     }

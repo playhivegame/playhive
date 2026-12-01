@@ -2269,6 +2269,13 @@ app.post('/api/rooms', requireAuth, (req, res) => {
   const entryFeeUsdt = Number.isFinite(rawFee) && rawFee > 0 ? roundUsdt(rawFee) : 0;
 
   if (entryFeeUsdt > 0) {
+    if (store.paymentSettings.entryFeeMatchesEnabled === false) {
+      res.status(403).json({
+        error:
+          'USDT entry-fee matches are currently turned off by admin. Free private matches still work normally.',
+      });
+      return;
+    }
     if (isPublic) {
       res.status(400).json({ error: 'Paid USDT entry-fee games must be Private rooms.' });
       return;
@@ -2672,6 +2679,13 @@ app.post('/api/matchmaking', requireAuth, (req, res) => {
       : game.maxPlayers;
 
   if (feeUsdt > 0) {
+    if (store.paymentSettings.entryFeeMatchesEnabled === false) {
+      res.status(403).json({
+        error:
+          'USDT entry-fee matches are currently turned off by admin. Free matchmaking tables remain active.',
+      });
+      return;
+    }
     if (user.isGuest || (user.subscription !== 'premium' && user.role !== 'admin')) {
       res.status(403).json({
         error: 'Hive Pro membership is required for USDT stake table matchmaking.',
@@ -4651,6 +4665,14 @@ app.put('/api/admin/payment-settings', requireAdmin, (req, res) => {
     typeof req.body?.showPaymentMethods === 'boolean'
       ? req.body.showPaymentMethods
       : prev.showPaymentMethods;
+  const showCryptoWallet =
+    typeof req.body?.showCryptoWallet === 'boolean'
+      ? req.body.showCryptoWallet
+      : prev.showCryptoWallet !== false;
+  const entryFeeMatchesEnabled =
+    typeof req.body?.entryFeeMatchesEnabled === 'boolean'
+      ? req.body.entryFeeMatchesEnabled
+      : prev.entryFeeMatchesEnabled !== false;
   const cryptoEnabled =
     typeof req.body?.cryptoEnabled === 'boolean' ? req.body.cryptoEnabled : prev.cryptoEnabled;
   const standardEnabled =
@@ -4757,6 +4779,8 @@ app.put('/api/admin/payment-settings', requireAdmin, (req, res) => {
   store.paymentSettings = {
     ...prev,
     showPaymentMethods,
+    showCryptoWallet,
+    entryFeeMatchesEnabled,
     cryptoEnabled,
     standardEnabled,
     autoApproveCrypto,
