@@ -2556,11 +2556,7 @@ export default function App() {
                             Pick a game table and stake tier to pair immediately with matching opponents.
                           </p>
                         </div>
-                        {!entryFeeMatchesEnabled ? (
-                          <span className="text-[11px] text-slate-400">
-                            Free Tables Active (USDT Entry-Fee Matches Paused by Admin)
-                          </span>
-                        ) : isProViewer ? (
+                        {!entryFeeMatchesEnabled ? null : isProViewer ? (
                           <span className="text-[11px] font-semibold text-emerald-400">
                             Hive Pro Stake Tables Unlocked
                           </span>
@@ -2644,7 +2640,7 @@ export default function App() {
                           className="min-h-[40px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer ml-auto"
                         >
                           <Swords className="w-3.5 h-3.5" />
-                          {mmStakeTier > 0 ? `Play ${mmStakeTier} USDT Table` : 'Play Free Match'}
+                          {activeMmStake > 0 ? `Play ${activeMmStake} USDT Table` : 'Play Free Match'}
                         </button>
                       </div>
                     </div>
@@ -3648,7 +3644,7 @@ export default function App() {
                 <div className="p-3.5 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 space-y-3">
                   {paymentConfig?.entryFeeMatchesEnabled === false ? (
                     <p className="text-[11px] text-slate-500 dark:text-slate-300 leading-relaxed">
-                      <strong className="text-emerald-500">Private Match Ready (Free):</strong> USDT entry-fee matches are currently turned off by admin. Your private room will launch normally with a 6-character invite code at no entry cost.
+                      <strong className="text-emerald-500">Private Match Ready (Free)</strong>
                     </p>
                   ) : user && !user.isGuest && (user.subscription === 'premium' || user.role === 'admin') ? (
                     <>

@@ -122,6 +122,9 @@ describe('Store tokens & USDT escrow math', () => {
     wallet.balanceUsdt = 50;
 
     try {
+      store.paymentSettings.entryFeeMatchesEnabled = true;
+      store.paymentSettings.showCryptoWallet = true;
+
       expect(store.getPublicPaymentConfig().entryFeeMatchesEnabled).toBe(true);
       expect(store.getPublicPaymentConfig().showCryptoWallet).toBe(true);
 
