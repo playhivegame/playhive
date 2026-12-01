@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Crown, Shield, Users } from 'lucide-react';
 import type { LudoState, RoomParticipant } from '../../types/platform';
 import { soundFx } from '../../utils/sound';
+import { LudoDice3D } from './LudoDice3D';
 
 // Exact 52-tile clockwise outer ring coordinates [row, col] on 15x15 Ludo grid
 const TRACK_COORDS: [number, number][] = [
@@ -143,38 +144,7 @@ const COLOR_STYLES: Record<
   },
 };
 
-// 3x3 grid dot indices (0..8) for each die face 1..6
-const PIP_LAYOUTS: Record<number, number[]> = {
-  1: [4],
-  2: [2, 6],
-  3: [2, 4, 6],
-  4: [0, 2, 6, 8],
-  5: [0, 2, 4, 6, 8],
-  6: [0, 2, 3, 5, 6, 8],
-};
-
-const DiceFacePips: React.FC<{
-  face: number;
-  bgColor: string;
-  pipColor: string;
-  faceClass: string;
-}> = ({ face, bgColor, pipColor, faceClass }) => {
-  const active = PIP_LAYOUTS[face] || PIP_LAYOUTS[1];
-  return (
-    <div className={`ludo-dice-face ${faceClass}`} style={{ backgroundColor: bgColor }}>
-      {Array.from({ length: 9 }, (_, idx) => (
-        <div key={idx} className="flex items-center justify-center">
-          {active.includes(idx) && (
-            <span
-              className="w-2.5 h-2.5 rounded-full shadow-sm"
-              style={{ backgroundColor: pipColor }}
-            />
-          )}
-        </div>
-      ))}
-    </div>
-  );
-};
+// Face pips rendered via Three.js 3D cube in LudoDice3D
 
 // Ludo King sculpted pointy-bottom pin pawn SVG with larger inner circle
 const LudoKingPawnSvg: React.FC<{
@@ -263,9 +233,11 @@ export const LudoBoard: React.FC<Props> = ({
   onRoll,
   onMovePawn,
 }) => {
-  const [isRollingAnim, setIsRollingAnim] = useState(false);
+  const [rollTrigger, setRollTrigger] = useState(0);
   const hopCountRef = useRef(0);
   const lastEventRef = useRef<string>(state.lastEvent);
+  const lastRollSigRef = useRef<string>('');
+  const localRollTsRef = useRef<number>(0);
 
   const [visualProgress, setVisualProgress] = useState<Record<string, number>>(() => {
     const init: Record<string, number> = {};
@@ -287,16 +259,35 @@ export const LudoBoard: React.FC<Props> = ({
   const turnPlayer = participants.find((p) => p.userId === currentTurnUserId);
   const winner = participants.find((p) => p.userId === state.winnerUserId);
 
-  // Trigger 3D tumble whenever diceValue or hasRolled updates
+  // Reliably trigger 3D tumble + dice rattle sound for EVERY player/opponent/bot roll (including back-to-back identical values)
   useEffect(() => {
-    if (state.diceValue !== null && state.lastEventType === 'roll') {
-      setIsRollingAnim(true);
-      const t = setTimeout(() => setIsRollingAnim(false), 480);
-      return () => clearTimeout(t);
+    if (state.diceValue === null || (!state.hasRolled && state.lastEventType !== 'roll')) {
+      if (!state.hasRolled) {
+        lastRollSigRef.current = '';
+      }
+      return;
     }
-  }, [state.diceValue, state.hasRolled, state.lastEvent, state.lastEventType]);
 
-  // Trigger Ludo King sound effects on server events
+    const rollSig = `${currentTurnUserId}|${state.diceValue}|${state.consecutiveSixes}|${state.turnDeadline}|${state.lastEvent}`;
+    if (rollSig === lastRollSigRef.current) return;
+    lastRollSigRef.current = rollSig;
+
+    const justRolledLocally = Date.now() - localRollTsRef.current < 1100;
+    if (!justRolledLocally) {
+      soundFx.dice();
+      setRollTrigger((prev) => prev + 1);
+    }
+  }, [
+    currentTurnUserId,
+    state.diceValue,
+    state.hasRolled,
+    state.consecutiveSixes,
+    state.turnDeadline,
+    state.lastEvent,
+    state.lastEventType,
+  ]);
+
+  // Trigger Ludo King sound effects on server non-roll events
   useEffect(() => {
     if (state.lastEvent === lastEventRef.current) return;
     lastEventRef.current = state.lastEvent;
@@ -386,8 +377,10 @@ export const LudoBoard: React.FC<Props> = ({
 
   const handleRoll = () => {
     if (!canRoll) return;
+    soundFx.unlock();
+    localRollTsRef.current = Date.now();
     soundFx.dice();
-    setIsRollingAnim(true);
+    setRollTrigger((prev) => prev + 1);
     onRoll();
   };
 
@@ -462,78 +455,84 @@ export const LudoBoard: React.FC<Props> = ({
       })
     : null;
 
-  const renderActiveDiceBlock = () => (
-    <div
-      key="dice-dock-fixed"
-      className={`w-full ${boardMaxWidthClass} mx-auto flex flex-col items-center justify-center gap-2 pt-1 min-h-[164px]`}
-    >
-      <div className="text-center space-y-0.5 min-h-[38px] flex flex-col items-center justify-center w-full">
-        <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 line-clamp-1 max-w-full">
-          {state.winnerUserId
-            ? state.winningTeam
-              ? `Team ${state.winningTeam} won the Ludo match!`
-              : `${winner?.username || 'Player'} won the Ludo match!`
-            : state.lastEvent}
-        </div>
-        <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center justify-center gap-2">
-          <span
-            className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
-            style={{ backgroundColor: diceTheme.fill }}
-          />
-          <span>
-            {turnPlayer?.username || 'Player'}’s Turn ({diceTheme.label})
-          </span>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        onClick={handleRoll}
-        disabled={!canRoll}
-        aria-label={canRoll ? 'Click to roll 3D dice' : 'Dice display'}
-        className={`group flex flex-col items-center gap-2 p-2 rounded-2xl transition-transform ${
-          canRoll
-            ? 'cursor-pointer hover:scale-105 active:scale-95 focus-visible:ring-2 focus-visible:ring-amber-400'
-            : 'cursor-default opacity-90'
-        }`}
+  const renderActiveDiceBlock = () => {
+    const isYellowTurn = turnColor === 'yellow';
+    const boxTextColor = isYellowTurn ? '#0F172A' : '#FFFFFF';
+    const boxSubTextColor = isYellowTurn ? 'rgba(15, 23, 42, 0.8)' : 'rgba(255, 255, 255, 0.88)';
+    return (
+      <div
+        key="dice-dock-fixed"
+        className={`w-full ${boardMaxWidthClass} mx-auto rounded-2xl border-2 px-4 py-3 flex flex-col items-center justify-center gap-2 transition-colors duration-300 shadow-lg min-h-[184px]`}
+        style={{
+          backgroundColor: diceTheme.fill,
+          borderColor: diceTheme.border,
+          color: boxTextColor,
+        }}
       >
-        <div className="ludo-dice-scene">
+        <div className="text-center space-y-0.5 min-h-[38px] flex flex-col items-center justify-center w-full">
           <div
-            className={`ludo-dice-cube ${
-              isRollingAnim ? 'ludo-dice-rolling' : `ludo-show-${displayedFace}`
-            }`}
+            className="text-xs font-semibold line-clamp-1 max-w-full"
+            style={{ color: boxSubTextColor }}
           >
-            {[1, 2, 3, 4, 5, 6].map((faceNum) => (
-              <DiceFacePips
-                key={faceNum}
-                face={faceNum}
-                bgColor={diceTheme.fill}
-                pipColor={diceTheme.pip}
-                faceClass={`ludo-face-${faceNum}`}
-              />
-            ))}
+            {state.winnerUserId
+              ? state.winningTeam
+                ? `Team ${state.winningTeam} won the Ludo match!`
+                : `${winner?.username || 'Player'} won the Ludo match!`
+              : state.lastEvent}
+          </div>
+          <div className="text-xs font-extrabold flex items-center justify-center gap-2">
+            <span
+              className="w-2.5 h-2.5 rounded-full inline-block shrink-0 ring-2 ring-white/80"
+              style={{ backgroundColor: diceTheme.light }}
+            />
+            <span>
+              {turnPlayer?.username || 'Player'}’s Turn ({diceTheme.label})
+            </span>
           </div>
         </div>
-        <span
-          className="text-xs font-bold px-3.5 py-1 rounded-lg border transition-colors"
-          style={{
-            backgroundColor: canRoll ? diceTheme.fill : 'transparent',
-            color: canRoll ? diceTheme.pip : undefined,
-            borderColor: diceTheme.border,
-          }}
+
+        <button
+          type="button"
+          onClick={handleRoll}
+          disabled={!canRoll}
+          aria-label={canRoll ? 'Click to roll 3D dice' : '3D dice display'}
+          className={`group flex flex-col items-center gap-1.5 px-3 py-1 rounded-2xl transition-transform ${
+            canRoll
+              ? 'cursor-pointer hover:scale-105 active:scale-95 focus-visible:ring-2 focus-visible:ring-white'
+              : 'cursor-default'
+          }`}
         >
-          {state.hasRolled
-            ? `Rolled ${state.diceValue} · Pick a Pawn`
-            : canRoll
-            ? 'Click Dice to Roll'
-            : `Waiting for ${turnPlayer?.username || 'Player'}`}
-        </span>
-      </button>
-    </div>
-  );
+          <LudoDice3D value={displayedFace} rollTrigger={rollTrigger} size={88} />
+          <span
+            className="text-xs font-bold px-3.5 py-1 rounded-lg border transition-colors"
+            style={{
+              backgroundColor: canRoll
+                ? isYellowTurn
+                  ? '#0F172A'
+                  : 'rgba(255, 255, 255, 0.2)'
+                : isYellowTurn
+                ? 'rgba(15, 23, 42, 0.12)'
+                : 'rgba(0, 0, 0, 0.22)',
+              color: canRoll && isYellowTurn ? '#FFFFFF' : boxTextColor,
+              borderColor: isYellowTurn ? 'rgba(15, 23, 42, 0.35)' : 'rgba(255, 255, 255, 0.45)',
+            }}
+          >
+            {state.hasRolled
+              ? `Rolled ${state.diceValue} · Pick a Pawn`
+              : canRoll
+              ? 'Click Dice to Roll'
+              : `Waiting for ${turnPlayer?.username || 'Player'}`}
+          </span>
+        </button>
+      </div>
+    );
+  };
 
   return (
-    <div className="flex flex-col items-center justify-center gap-3 py-1 w-full">
+    <div
+      onPointerDown={() => soundFx.unlock()}
+      className="flex flex-col items-center justify-center gap-3 py-1 w-full"
+    >
       {/* Ludo King Team Play Status Strip */}
       <div
         className={`w-full ${boardMaxWidthClass} mx-auto flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs`}

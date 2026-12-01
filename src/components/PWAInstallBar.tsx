@@ -108,12 +108,17 @@ export const PWAInstallBar: React.FC = () => {
                 <li>Tap <strong>Add</strong> to launch Play Hive like a native app.</li>
               </ol>
             ) : isAndroid ? (
-              <ol className="mt-4 space-y-2 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside">
-                <li>Open Play Hive in <strong>Chrome</strong> or <strong>Samsung Internet</strong> (not an in-app browser like WhatsApp/Facebook).</li>
-                <li>Tap the <strong>⋮</strong> or <strong>≡</strong> menu button in your browser toolbar.</li>
-                <li>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>, then confirm <strong>Add / Install</strong>.</li>
-                <li>Launch <strong>Play Hive</strong> directly from your home screen icon.</li>
-              </ol>
+              <div className="mt-4 space-y-3 text-sm text-slate-700 dark:text-slate-300">
+                <ol className="space-y-2 list-decimal list-inside">
+                  <li>Open Play Hive in <strong>Chrome</strong> or <strong>Samsung Internet</strong> (not an in-app browser like WhatsApp/Facebook).</li>
+                  <li>Tap the <strong>⋮</strong> or <strong>≡</strong> menu button in your browser toolbar.</li>
+                  <li>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>, then confirm <strong>Add / Install</strong>.</li>
+                  <li>Launch <strong>Play Hive</strong> directly from your home screen icon.</li>
+                </ol>
+                <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-[#0A142C] p-2.5 rounded-lg">
+                  On older Samsung/Android devices: if a previously installed icon stops at launch, uninstall the old shortcut, update Chrome, and re-add from Chrome or Samsung Internet.
+                </p>
+              </div>
             ) : (
               <ol className="mt-4 space-y-2 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside">
                 <li>Click the <strong>Install</strong> icon in your browser’s address bar (or open the browser <strong>⋮</strong> menu).</li>

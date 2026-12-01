@@ -225,6 +225,7 @@ export const AdminDashboard: React.FC<Props> = ({
   const [tourPrizeCoins, setTourPrizeCoins] = useState(1000);
   const [tourEntryType, setTourEntryType] = useState<'free' | 'premium'>('free');
   const [tourVisibility, setTourVisibility] = useState<'global' | 'private'>('global');
+  const [tourEntryFeeUsdt, setTourEntryFeeUsdt] = useState('');
   const [tourTerms, setTourTerms] = useState(
     '1. All participants must compete fairly using a single Play Hive account. 2. Admin approval is required before bracket seeding. 3. Prizes are awarded upon championship completion.'
   );
@@ -1390,11 +1391,15 @@ export const AdminDashboard: React.FC<Props> = ({
                             prizeXp: tourPrizeCoins,
                             entryType: tourEntryType,
                             visibility: tourVisibility,
+                            entryFeeUsdt: tourEntryFeeUsdt.trim() ? Number(tourEntryFeeUsdt) : 0,
                             termsAndConditions: tourTerms,
                           },
                           'Tournament created'
                         );
-                        if (res) setTourTitle('');
+                        if (res) {
+                          setTourTitle('');
+                          setTourEntryFeeUsdt('');
+                        }
                       }}
                       className="grid grid-cols-1 sm:grid-cols-3 gap-3"
                     >
@@ -1450,6 +1455,15 @@ export const AdminDashboard: React.FC<Props> = ({
                         onChange={(e) => setTourPrizeCoins(Number(e.target.value))}
                         placeholder="Prize Coins"
                         className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-white/10 text-sm font-mono"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        value={tourEntryFeeUsdt}
+                        onChange={(e) => setTourEntryFeeUsdt(e.target.value)}
+                        placeholder="USDT Entry Fee (0 or 0.50+)"
+                        className="sm:col-span-3 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-white/10 text-sm font-mono"
                       />
                       <div className="sm:col-span-3 flex flex-wrap items-center gap-1.5 text-[11px]">
                         <span className="text-slate-400 mr-1">Capacity Presets:</span>
@@ -1507,6 +1521,9 @@ export const AdminDashboard: React.FC<Props> = ({
                                 {t.gameTitle} ({podSize}P Pods · 1 Winner) · {approvedCount.toLocaleString()}/
                                 {t.maxParticipants.toLocaleString()} approved · {pendingCount.toLocaleString()} pending · Round{' '}
                                 {t.currentRound || 1}/{t.totalRounds || 1} ·{' '}
+                                {t.entryFeeUsdt && t.entryFeeUsdt > 0
+                                  ? `${t.entryFeeUsdt.toFixed(2)} USDT Entry (Pool: ${(t.escrowPoolUsdt || 0).toFixed(2)} USDT) · `
+                                  : ''}
                                 <span className={t.visibility === 'private' ? 'text-sky-400 font-semibold' : 'text-amber-400 font-semibold'}>
                                   {t.visibility === 'private'
                                     ? `Private (Code: ${t.privateCode || 'N/A'})`
@@ -2092,9 +2109,9 @@ export const AdminDashboard: React.FC<Props> = ({
                     </div>
 
                     {/* Redirect URI Setup Helper */}
-                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 space-y-2">
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 space-y-2.5">
                       <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        Authorized Redirect URI (Add to Google Cloud Console → OAuth 2.0 Client)
+                        Authorized Redirect URIs (Add to Google Cloud Console → OAuth 2.0 Client)
                       </div>
                       <div className="flex items-center gap-2">
                         <code className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-[#071127] border border-slate-200 dark:border-white/10 font-mono text-xs text-amber-500 overflow-x-auto">
@@ -2117,8 +2134,28 @@ export const AdminDashboard: React.FC<Props> = ({
                           {copiedCallback ? 'Copied' : 'Copy'}
                         </button>
                       </div>
+                      {typeof window !== 'undefined' &&
+                        window.location.origin !== 'https://playhive-seven.vercel.app' && (
+                          <div className="flex items-center gap-2">
+                            <code className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#071127] border border-slate-200 dark:border-white/10 font-mono text-[11px] text-emerald-400 overflow-x-auto">
+                              https://playhive-seven.vercel.app/api/auth/google/callback
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard
+                                  ?.writeText('https://playhive-seven.vercel.app/api/auth/google/callback')
+                                  .catch(() => {});
+                                onToast('Production callback URL copied!');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 font-semibold text-[11px] shrink-0 cursor-pointer"
+                            >
+                              Copy Prod
+                            </button>
+                          </div>
+                        )}
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Create Web application OAuth credentials in Google Cloud Console, paste this callback URL under Authorized redirect URIs, then enter your Client ID and Client Secret below.
+                        Create Web application OAuth credentials in Google Cloud Console, paste these callback URLs under Authorized redirect URIs, then enter your Client ID and Client Secret below. Mobile browsers and installed PWAs automatically use full-page redirect login without popups.
                       </p>
                     </div>
 
@@ -2568,7 +2605,7 @@ export const AdminDashboard: React.FC<Props> = ({
                           })}
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
                           <div>
                             <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                               Admin Treasury Address ({paymentDraft.activeChain})
@@ -2591,29 +2628,6 @@ export const AdminDashboard: React.FC<Props> = ({
 
                           <div>
                             <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                              Pro Private Match Platform Fee (%)
-                            </label>
-                            <input
-                              type="number"
-                              min={0}
-                              max={50}
-                              step={1}
-                              value={paymentDraft.privateMatchFeePct ?? 10}
-                              onChange={(e) =>
-                                setPaymentDraft({
-                                  ...paymentDraft,
-                                  privateMatchFeePct: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
-                                })
-                              }
-                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
-                            />
-                            <p className="text-[10px] text-slate-400 mt-1">
-                              Deducted from paid private match pools before winner payout.
-                            </p>
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                               Player USDT Payment Instructions
                             </label>
                             <input
@@ -2623,6 +2637,126 @@ export const AdminDashboard: React.FC<Props> = ({
                               }
                               className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white"
                             />
+                          </div>
+                        </div>
+
+                        {/* Commission & Winner Prize Split Settings (%) */}
+                        <div className="p-3.5 rounded-xl bg-white/70 dark:bg-[#0D1A38]/80 border border-emerald-500/20 space-y-3">
+                          <div>
+                            <div className="text-xs font-bold text-slate-900 dark:text-white">
+                              Match &amp; Tournament Winner Payout &amp; Admin Commission (%)
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Set how much of each USDT pool the winner receives (Admin Commission = 100% − Winner %).
+                            </p>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                Entry-Fee Match Regular Winner (%)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={1}
+                                value={
+                                  paymentDraft.matchWinnerPct ??
+                                  Math.max(0, Math.min(100, 100 - (paymentDraft.privateMatchFeePct ?? 10)))
+                                }
+                                onChange={(e) => {
+                                  const winPct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                                  setPaymentDraft({
+                                    ...paymentDraft,
+                                    matchWinnerPct: winPct,
+                                    privateMatchFeePct: Math.max(0, Math.min(50, 100 - winPct)),
+                                  });
+                                }}
+                                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
+                              />
+                              <p className="text-[10px] text-emerald-400 mt-1">
+                                Admin Commission:{' '}
+                                {(
+                                  100 -
+                                  (paymentDraft.matchWinnerPct ??
+                                    Math.max(0, Math.min(100, 100 - (paymentDraft.privateMatchFeePct ?? 10))))
+                                ).toFixed(0)}
+                                %
+                              </p>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                Entry-Fee Match Admin Team Winner (%)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={1}
+                                value={paymentDraft.adminTeamMatchWinnerPct ?? 90}
+                                onChange={(e) =>
+                                  setPaymentDraft({
+                                    ...paymentDraft,
+                                    adminTeamMatchWinnerPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                  })
+                                }
+                                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
+                              />
+                              <p className="text-[10px] text-amber-400 mt-1">
+                                Platform Remainder:{' '}
+                                {(100 - (paymentDraft.adminTeamMatchWinnerPct ?? 90)).toFixed(0)}%
+                              </p>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                Tournament Regular Winner (%)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={1}
+                                value={paymentDraft.tournamentWinnerPct ?? 90}
+                                onChange={(e) =>
+                                  setPaymentDraft({
+                                    ...paymentDraft,
+                                    tournamentWinnerPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                  })
+                                }
+                                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
+                              />
+                              <p className="text-[10px] text-emerald-400 mt-1">
+                                Admin Commission:{' '}
+                                {(100 - (paymentDraft.tournamentWinnerPct ?? 90)).toFixed(0)}%
+                              </p>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                Tournament Admin Team Winner (%)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={1}
+                                value={paymentDraft.tournamentAdminTeamWinnerPct ?? 90}
+                                onChange={(e) =>
+                                  setPaymentDraft({
+                                    ...paymentDraft,
+                                    tournamentAdminTeamWinnerPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                  })
+                                }
+                                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
+                              />
+                              <p className="text-[10px] text-amber-400 mt-1">
+                                Platform Remainder:{' '}
+                                {(100 - (paymentDraft.tournamentAdminTeamWinnerPct ?? 90)).toFixed(0)}%
+                              </p>
+                            </div>
                           </div>
                         </div>
                       </div>

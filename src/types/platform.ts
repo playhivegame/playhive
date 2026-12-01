@@ -202,6 +202,7 @@ export interface RoomParticipant {
   isSpectator: boolean;
   connected: boolean;
   disconnectedAt: number | null;
+  leftMidMatch?: boolean;
   seatIndex: number;
   teamId?: LudoTeamId;
   score: number;
@@ -415,6 +416,10 @@ export interface Tournament {
   prizeCoins: number;
   prizeXp: number;
   entryType: 'free' | 'premium';
+  entryFeeUsdt?: number;
+  escrowPoolUsdt?: number;
+  paidEntryUserIds?: string[];
+  escrowSettled?: boolean;
   startsAt: number;
   participants: TournamentParticipant[];
   matches: TournamentMatch[];
@@ -561,6 +566,10 @@ export interface PaymentSettings {
   autoApproveCrypto: boolean;
   autoValidateWalletPurchase: boolean;
   privateMatchFeePct: number;
+  matchWinnerPct?: number;
+  adminTeamMatchWinnerPct?: number;
+  tournamentWinnerPct?: number;
+  tournamentAdminTeamWinnerPct?: number;
   activeChain: UsdtChainId;
   chainAddresses: Record<UsdtChainId, string>;
   cryptoInstructions: string;
@@ -573,6 +582,10 @@ export interface PublicPaymentConfig {
   standardEnabled: boolean;
   autoValidateWalletPurchase: boolean;
   privateMatchFeePct: number;
+  matchWinnerPct?: number;
+  adminTeamMatchWinnerPct?: number;
+  tournamentWinnerPct?: number;
+  tournamentAdminTeamWinnerPct?: number;
   activeChain: UsdtChainId;
   activeChainName: string;
   activeChainAddress: string;

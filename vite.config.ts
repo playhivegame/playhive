@@ -8,8 +8,8 @@ import {VitePWA} from 'vite-plugin-pwa';
 export default defineConfig(() => {
   return {
     build: {
-      target: ['es2019', 'chrome80', 'safari13.1', 'firefox78'],
-      cssTarget: ['chrome80', 'safari13.1'],
+      target: ['es2018', 'chrome64', 'safari12', 'firefox68'],
+      cssTarget: ['chrome64', 'safari12'],
     },
     plugins: [
       react(),
@@ -19,15 +19,13 @@ export default defineConfig(() => {
         includeManifestIcons: false,
         manifest: {
           id: '/',
-          name: 'Play Hive — Cross-Platform Multiplayer Arcade',
+          name: 'Play Hive',
           short_name: 'Play Hive',
           description: 'Cross-platform 2D multiplayer arcade with Tic Tac Toe, Ludo, Snake Arena, unified rooms, tournaments, and offline bot play.',
           theme_color: '#071127',
           background_color: '#071127',
           display: 'standalone',
-          display_override: ['standalone', 'minimal-ui', 'browser'],
           prefer_related_applications: false,
-          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [

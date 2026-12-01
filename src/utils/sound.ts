@@ -15,6 +15,25 @@ class SoundEngine {
     return this.ctx;
   }
 
+  unlock() {
+    if (this.muted || typeof window === 'undefined') return;
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    try {
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      // Silent 1-sample warm-up buffer to unlock mobile/Chrome autoplay for opponent turns
+      const buf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore unlock failures on restricted browsers
+    }
+  }
+
   playTone(freq: number, duration = 0.09, type: OscillatorType = 'sine', volume = 0.08, delay = 0) {
     const ctx = this.getCtx();
     if (!ctx) return;
@@ -46,11 +65,11 @@ class SoundEngine {
     this.playTone(baseFreq * 1.5, 0.04, 'sine', 0.045, 0.012);
   }
 
-  // Ludo King plastic cup dice rattle
+  // Ludo King plastic cup dice rattle (clear and crisp for both player & opponent rolls)
   dice() {
-    const clicks = [290, 410, 340, 520, 460, 620];
+    const clicks = [310, 440, 360, 560, 480, 660];
     clicks.forEach((freq, i) => {
-      this.playTone(freq, 0.045, 'triangle', 0.055, i * 0.048);
+      this.playTone(freq, 0.052, 'triangle', 0.085, i * 0.045);
     });
   }
 

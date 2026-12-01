@@ -802,11 +802,14 @@ export default function App() {
           } else if (event === 'room:state') {
             const updatedRoom = payload as GameRoom;
             const uid = userIdRef.current;
-            const isMember =
-              Boolean(token && uid) &&
-              (updatedRoom.participants?.some((p) => p.userId === uid) ||
-                updatedRoom.spectators?.some((s) => s.userId === uid));
-            if (isMember || activeRoomIdRef.current === updatedRoom.id) {
+            const myParticipant = uid
+              ? updatedRoom.participants?.find((p) => p.userId === uid)
+              : undefined;
+            const isActiveSeated = Boolean(token && uid && myParticipant && !myParticipant.leftMidMatch);
+            const isSpectating = Boolean(
+              token && uid && updatedRoom.spectators?.some((s) => s.userId === uid)
+            );
+            if (isActiveSeated || isSpectating || activeRoomIdRef.current === updatedRoom.id) {
               activeOrWatchedIdRef.current = updatedRoom.id;
               activeRoomIdRef.current = updatedRoom.id;
               setActiveRoom(updatedRoom);
@@ -847,6 +850,11 @@ export default function App() {
             showToast(`${payload.fromUsername} invited you to ${payload.gameTitle}!`);
           } else if (event === 'room:invite_sent') {
             showToast('Invitation sent!');
+          } else if (event === 'room:join_approved') {
+            if (token) refreshVisibleRooms(token);
+            showToast(
+              `Host approved your request to join Room ${payload?.code || ''}!`
+            );
           } else if (event === 'chat:message') {
             if (payload.channel === 'global') {
               setGlobalChat((prev) => [...prev.slice(-60), payload]);
@@ -935,7 +943,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current) wsRef.current.close();
     };
-  }, [isOnline, token, fetchSocialOverview, fetchFamilyData, fetchNotifications, fetchMyPayments, fetchMyWallet, showToast]);
+  }, [isOnline, token, fetchSocialOverview, fetchFamilyData, fetchNotifications, fetchMyPayments, fetchMyWallet, refreshVisibleRooms, showToast]);
 
   // Listen for Google OAuth popup postMessage callback
   useEffect(() => {
@@ -986,6 +994,60 @@ export default function App() {
     return () => window.removeEventListener('message', handleMessage);
   }, [showToast, fetchNotifications, fetchMyPayments, fetchMyWallet]);
 
+  // Handle redirect-mode Google OAuth (?google_exchange=... or ?google_error=...) for mobile & PWA
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const exchangeCode = params.get('google_exchange');
+    const googleError = params.get('google_error');
+    if (!exchangeCode && !googleError) return;
+
+    params.delete('google_exchange');
+    params.delete('google_error');
+    const remaining = params.toString();
+    const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+
+    if (googleError) {
+      showToast(googleError);
+      return;
+    }
+    if (!exchangeCode) return;
+
+    setGoogleAuthLoading(true);
+    fetch('/api/auth/google/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        exchangeCode,
+        country: detectCountryHint(),
+      }),
+    })
+      .then(async (res) => {
+        const json = await res.json();
+        if (!res.ok) {
+          showToast(json.error || 'Google sign-in failed');
+          return;
+        }
+        setToken(json.token);
+        setUser(json.user);
+        setNotifTab(json.user?.role === 'admin' ? 'admin' : 'user');
+        fetchNotifications(json.token);
+        fetchMyPayments(json.token);
+        fetchMyWallet(json.token);
+        setAuthModalOpen(false);
+        setAuthPassword('');
+        setView('profile');
+        showToast(`Signed in with Google as ${json.user.username}!`);
+      })
+      .catch(() => {
+        showToast('Could not complete Google sign-in.');
+      })
+      .finally(() => {
+        setGoogleAuthLoading(false);
+      });
+  }, [showToast, fetchNotifications, fetchMyPayments, fetchMyWallet]);
+
   const handleGoogleAuth = async (mode: 'login' | 'register') => {
     if (!isOnline) {
       showToast('Google Sign-In requires an internet connection.');
@@ -997,10 +1059,20 @@ export default function App() {
     }
     try {
       setGoogleAuthLoading(true);
+      const isStandalonePwa =
+        typeof window !== 'undefined' &&
+        (window.matchMedia?.('(display-mode: standalone)').matches ||
+          (window.navigator as Navigator & { standalone?: boolean }).standalone === true);
+      const isMobileLike =
+        typeof window !== 'undefined' &&
+        (window.innerWidth < 768 || /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent));
+      const useRedirect = isStandalonePwa || isMobileLike;
+
       const params = new URLSearchParams({
         origin: window.location.origin,
         platform: detectPlatform(),
         mode,
+        ...(useRedirect ? { flow: 'redirect' } : {}),
       });
       const res = await fetch(`/api/auth/google/url?${params.toString()}`);
       const json = await res.json();
@@ -1009,8 +1081,25 @@ export default function App() {
         showToast(json.error || 'Could not start Google Sign-In');
         return;
       }
+      if (useRedirect) {
+        window.location.assign(json.url);
+        return;
+      }
       const popup = window.open(json.url, 'playhive_google_oauth', 'width=520,height=640');
       if (!popup) {
+        // Fallback smoothly to full-page redirect if popup blocker blocks OAuth window
+        const redirParams = new URLSearchParams({
+          origin: window.location.origin,
+          platform: detectPlatform(),
+          mode,
+          flow: 'redirect',
+        });
+        const redirRes = await fetch(`/api/auth/google/url?${redirParams.toString()}`);
+        const redirJson = await redirRes.json().catch(() => ({}));
+        if (redirRes.ok && redirJson.url) {
+          window.location.assign(redirJson.url);
+          return;
+        }
         setGoogleAuthLoading(false);
         showToast('Popup blocked. Please allow popups for this site to sign in with Google.');
         return;
@@ -1568,12 +1657,23 @@ export default function App() {
         return false;
       }
       await refreshVisibleRooms(token);
+      const wasFreePrompt = joinRequestPrompt?.roomId === roomId && joinRequestPrompt.entryFeeUsdt === 0;
+      setJoinRequestPrompt(null);
       if (json.status === 'approved') {
-        showToast('Host already approved you! Click Pay Entry & Join to enter.');
+        if (wasFreePrompt) {
+          showToast('Approved! Entering live match...');
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            sendWs('room:join', { roomIdOrCode: roomId, spectator: false });
+          } else {
+            pendingRoomJoinRef.current = { roomIdOrCode: roomId, spectator: false };
+          }
+          setView('rooms');
+        } else {
+          showToast('Host already approved you! You can join now.');
+        }
       } else {
         showToast('Join request sent to match host for approval!');
       }
-      setJoinRequestPrompt(null);
       return true;
     } finally {
       setJoinRequestBusy(false);
@@ -1628,6 +1728,33 @@ export default function App() {
         });
         setEntryPayPassword('');
         setShowEntryPayPwd(false);
+        return;
+      }
+
+      if (
+        infoRes.ok &&
+        !spectator &&
+        Number(infoJson.entryFeeUsdt || 0) === 0 &&
+        infoJson.isStarted &&
+        !infoJson.isParticipant &&
+        !infoJson.isApproved
+      ) {
+        if (!infoJson.canRequestLateJoin) {
+          showToast('All seats on this live board are currently filled.');
+          return;
+        }
+        if (infoJson.joinRequestStatus === 'pending') {
+          showToast('Your late-join request is awaiting approval from the match host.');
+          return;
+        }
+        setJoinRequestPrompt({
+          roomId: infoJson.roomId,
+          code: infoJson.code || trimmed,
+          gameTitle: infoJson.gameTitle || 'Live Match',
+          entryFeeUsdt: 0,
+          platformFeePct: 0,
+          winningPrizeUsdt: 0,
+        });
         return;
       }
     } catch {
@@ -2351,6 +2478,7 @@ export default function App() {
                       replyToId,
                     });
                   }}
+                  onRequestLateJoin={requestJoinPaidRoom}
                   onLeaveRoom={() => {
                     if (activeRoom && isOfflineRoomId(activeRoom.id)) {
                       saveOfflineRoomState(null);
@@ -2523,6 +2651,61 @@ export default function App() {
                     ))}
                   </div>
 
+                  {/* Ongoing Matches Where Player Can Rejoin Any Time Until Match Ends */}
+                  {user &&
+                    rooms.some(
+                      (r) =>
+                        r.lifecycle === 'GAME_STARTED' &&
+                        r.participants.some((p) => p.userId === user.id)
+                    ) && (
+                      <section className="rounded-2xl bg-amber-500/10 border border-amber-400/35 p-4 sm:p-5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                              <Swords className="w-4 h-4 text-amber-400" />
+                              Your Ongoing Matches (Rejoin Any Time Before Game Over)
+                            </h3>
+                            <p className="text-xs text-slate-600 dark:text-slate-300">
+                              Matches continue automatically even when a player steps out—reclaim your seat before the match finishes.
+                            </p>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {rooms
+                            .filter(
+                              (r) =>
+                                r.lifecycle === 'GAME_STARTED' &&
+                                r.participants.some((p) => p.userId === user.id)
+                            )
+                            .map((r) => (
+                              <div
+                                key={r.id}
+                                className="p-3.5 rounded-xl bg-white dark:bg-[#0D1A38] border border-amber-400/30 flex items-center justify-between gap-3"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                    {r.gameTitle} · Room {r.code}
+                                  </div>
+                                  <div className="text-[11px] text-amber-500 font-semibold">
+                                    {r.entryFeeUsdt && r.entryFeeUsdt > 0
+                                      ? `${r.entryFeeUsdt.toFixed(2)} USDT Table · `
+                                      : ''}
+                                    {r.participants.length} Players Active
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => joinRoomByIdOrCode(r.id, false)}
+                                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shrink-0 cursor-pointer"
+                                >
+                                  Rejoin Seat
+                                </button>
+                              </div>
+                            ))}
+                        </div>
+                      </section>
+                    )}
+
                   {/* Hive Pro Only Open Entry-Fee Private Tables (Strictly Hidden from Visitors, Guests & Free Users) */}
                   {isProViewer && (
                     <section className="space-y-3">
@@ -2546,9 +2729,10 @@ export default function App() {
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                           {proOpenPaidRooms.map((r) => {
                             const isHost = Boolean(user && r.hostId === user.id);
-                            const isSeated = Boolean(
-                              user && r.participants.some((p) => p.userId === user.id)
-                            );
+                            const mySeat = user
+                              ? r.participants.find((p) => p.userId === user.id)
+                              : undefined;
+                            const isSeated = Boolean(mySeat);
                             const isApproved = Boolean(
                               isHost ||
                                 user?.role === 'admin' ||
@@ -2562,8 +2746,14 @@ export default function App() {
                               Number(r.entryFeeUsdt || 0) *
                               r.maxPlayers *
                               (1 - Number(r.platformFeePct ?? paymentConfig?.privateMatchFeePct ?? 10) / 100);
+                            const canLateJoinStarted =
+                              r.lifecycle === 'GAME_STARTED' && r.participants.length < r.maxPlayers;
                             const isFull =
-                              r.participants.length >= r.maxPlayers || r.lifecycle === 'GAME_STARTED';
+                              r.participants.length >= r.maxPlayers ||
+                              (r.lifecycle !== 'WAITING_FOR_PLAYERS' &&
+                                r.lifecycle !== 'PLAYERS_JOINING' &&
+                                r.lifecycle !== 'READY_CHECK' &&
+                                !canLateJoinStarted);
 
                             return (
                               <div
@@ -2599,7 +2789,9 @@ export default function App() {
                                       className="flex-1 min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
                                     >
                                       {isSeated
-                                        ? 'Return to Room'
+                                        ? mySeat?.leftMidMatch
+                                          ? 'Rejoin Match'
+                                          : 'Return to Room'
                                         : 'Approved · Pay Entry & Join'}
                                     </button>
                                   ) : isPending ? (
@@ -2613,7 +2805,11 @@ export default function App() {
                                       onClick={() => requestJoinPaidRoom(r.id)}
                                       className="flex-1 min-h-[40px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
                                     >
-                                      {myReq?.status === 'rejected' ? 'Request Again' : 'Ask Host to Join'}
+                                      {myReq?.status === 'rejected'
+                                        ? 'Request Again'
+                                        : canLateJoinStarted
+                                        ? 'Ask Host to Late-Join'
+                                        : 'Ask Host to Join'}
                                     </button>
                                   )}
                                 </div>
@@ -2639,7 +2835,38 @@ export default function App() {
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                       {freeRooms.map((r) => {
-                        const isFull = r.participants.length >= r.maxPlayers || r.lifecycle === 'GAME_STARTED';
+                        const mySeat = user
+                          ? r.participants.find((p) => p.userId === user.id)
+                          : undefined;
+                        const isSeated = Boolean(mySeat);
+                        const isStarted = r.lifecycle === 'GAME_STARTED';
+                        const effectiveCap = r.gameId === 'ludo' ? Math.max(r.maxPlayers, 4) : r.maxPlayers;
+                        const hasOpenLateSeat =
+                          isStarted &&
+                          r.participants.length < effectiveCap &&
+                          r.tournamentVisibility !== 'global';
+                        const isFamilyMatch = Boolean(
+                          user &&
+                            !user.isGuest &&
+                            familyMembers.some(
+                              (fm) =>
+                                (!fm.status || fm.status === 'accepted') &&
+                                fm.memberUserId &&
+                                r.participants.some((p) => p.userId === fm.memberUserId)
+                            )
+                        );
+                        const isApproved = Boolean(
+                          user &&
+                            (r.hostId === user.id ||
+                              user.role === 'admin' ||
+                              r.approvedUserIds?.includes(user.id))
+                        );
+                        const myReq = user
+                          ? (r.joinRequests || []).find((jr) => jr.userId === user.id)
+                          : undefined;
+                        const isPending = myReq?.status === 'pending';
+                        const canOpenJoin = !isStarted && r.participants.length < r.maxPlayers;
+
                         return (
                           <div
                             key={r.id}
@@ -2653,15 +2880,23 @@ export default function App() {
                                 </span>
                               </div>
                               <h3 className="text-base font-display font-bold text-slate-900 dark:text-white">
-                                {r.gameTitle} ({r.participants.length}/{r.maxPlayers} Players)
+                                {r.gameTitle} ({r.participants.length}/{hasOpenLateSeat ? effectiveCap : r.maxPlayers} Players)
                               </h3>
                               <p className="text-xs text-slate-500 dark:text-slate-400">
                                 Status: {r.lifecycle.replace(/_/g, ' ')}
                               </p>
                             </div>
 
-                            <div className="flex items-center gap-2">
-                              {!isFull && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {isSeated && isStarted ? (
+                                <button
+                                  type="button"
+                                  onClick={() => joinRoomByIdOrCode(r.id, false)}
+                                  className="flex-1 min-h-[40px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+                                >
+                                  {mySeat?.leftMidMatch ? 'Rejoin Match' : 'Return to Match'}
+                                </button>
+                              ) : canOpenJoin ? (
                                 <button
                                   type="button"
                                   onClick={() => joinRoomByIdOrCode(r.id, false)}
@@ -2669,7 +2904,36 @@ export default function App() {
                                 >
                                   Join Room
                                 </button>
-                              )}
+                              ) : hasOpenLateSeat && isFamilyMatch ? (
+                                <button
+                                  type="button"
+                                  onClick={() => joinRoomByIdOrCode(r.id, false)}
+                                  className="flex-1 min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                                >
+                                  Family Quick-Join
+                                </button>
+                              ) : hasOpenLateSeat && isApproved ? (
+                                <button
+                                  type="button"
+                                  onClick={() => joinRoomByIdOrCode(r.id, false)}
+                                  className="flex-1 min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                                >
+                                  Join Live Match
+                                </button>
+                              ) : hasOpenLateSeat && isPending ? (
+                                <span className="flex-1 min-h-[40px] px-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-400 font-semibold text-xs flex items-center justify-center">
+                                  Host Approval Pending...
+                                </span>
+                              ) : hasOpenLateSeat ? (
+                                <button
+                                  type="button"
+                                  disabled={joinRequestBusy}
+                                  onClick={() => requestJoinPaidRoom(r.id)}
+                                  className="flex-1 min-h-[40px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+                                >
+                                  {myReq?.status === 'rejected' ? 'Request Again' : 'Ask Host to Join'}
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 onClick={() => watchPublicMatch(r.id)}
@@ -2699,7 +2963,7 @@ export default function App() {
             onWatchLiveMatch={watchPublicMatch}
             onEnterMyMatch={enterMyTournamentMatch}
             onUnlockPrivateTournament={unlockPrivateTournament}
-            onJoinTournament={async (id, acceptedTerms) => {
+            onJoinTournament={async (id, acceptedTerms, walletPassword) => {
               if (!token) {
                 setAuthModalOpen(true);
                 return;
@@ -2710,7 +2974,10 @@ export default function App() {
                   Authorization: `Bearer ${token}`,
                   'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({ acceptedTerms }),
+                body: JSON.stringify({
+                  acceptedTerms,
+                  ...(walletPassword ? { walletPassword } : {}),
+                }),
               });
               const json = await res.json();
               if (!res.ok) {
@@ -2718,6 +2985,8 @@ export default function App() {
                 return;
               }
               if (json.user) setUser(json.user);
+              if (json.wallet) setUsdtWallet(json.wallet);
+              if (token) fetchMyWallet(token);
               if (json.tournament) {
                 setTournaments((prev) => prev.map((t) => (t.id === id ? json.tournament : t)));
               }
@@ -3562,7 +3831,7 @@ export default function App() {
         </div>
       )}
 
-      {/* ASK HOST TO JOIN PAID PRO ROOM MODAL */}
+      {/* ASK HOST TO JOIN LIVE OR PAID PRO ROOM MODAL */}
       {joinRequestPrompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-6 space-y-4 shadow-2xl">
@@ -3570,7 +3839,9 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <Trophy className="w-5 h-5 text-amber-400" />
                 <h3 className="text-lg font-display font-bold text-slate-900 dark:text-white">
-                  Request Host Approval
+                  {joinRequestPrompt.entryFeeUsdt > 0
+                    ? 'Request Host Approval'
+                    : 'Ask Host to Join Live Match'}
                 </h3>
               </div>
               <button
@@ -3581,14 +3852,21 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              This is an open Hive Pro paid table ({joinRequestPrompt.gameTitle} · Code{' '}
-              <strong className="font-mono text-amber-400">{joinRequestPrompt.code}</strong>). Send a join request first—once the host approves, you can pay the{' '}
-              <strong className="font-mono text-emerald-400">
-                {joinRequestPrompt.entryFeeUsdt.toFixed(2)} USDT
-              </strong>{' '}
-              entry fee and take your seat.
-            </p>
+            {joinRequestPrompt.entryFeeUsdt > 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                This is an open Hive Pro paid table ({joinRequestPrompt.gameTitle} · Code{' '}
+                <strong className="font-mono text-amber-400">{joinRequestPrompt.code}</strong>). Send a join request first—once the host approves, you can pay the{' '}
+                <strong className="font-mono text-emerald-400">
+                  {joinRequestPrompt.entryFeeUsdt.toFixed(2)} USDT
+                </strong>{' '}
+                entry fee and take your seat.
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {joinRequestPrompt.gameTitle} (Room{' '}
+                <strong className="font-mono text-amber-400">{joinRequestPrompt.code}</strong>) has already started with an open seat. Send a join request—once the host approves, you can join the live match right away.
+              </p>
+            )}
             <div className="flex items-center gap-2">
               <button
                 type="button"

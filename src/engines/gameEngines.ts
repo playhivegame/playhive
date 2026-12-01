@@ -157,6 +157,34 @@ export function pickTicTacToeBotMove(
   return emptyIndices[Math.floor(Math.random() * emptyIndices.length)];
 }
 
+export function addPlayerToStartedTicTacToeState(
+  state: TicTacToeState,
+  userId: string
+): { ok: boolean; error?: string; state: TicTacToeState } {
+  if (state.winnerUserId || state.isDraw) {
+    return { ok: false, error: 'Match already completed', state };
+  }
+  if (state.symbols[userId]) {
+    return { ok: true, state };
+  }
+  const used = new Set(Object.values(state.symbols));
+  if (used.size >= 2) {
+    return { ok: false, error: 'Tic Tac Toe board already has 2 players', state };
+  }
+  const nextSymbol: 'X' | 'O' = used.has('X') ? 'O' : 'X';
+  return {
+    ok: true,
+    state: {
+      ...state,
+      symbols: {
+        ...state.symbols,
+        [userId]: nextSymbol,
+      },
+      turnUserId: state.turnUserId || userId,
+    },
+  };
+}
+
 // ==========================================
 // 2. LUDO ENGINE
 // ==========================================
@@ -432,11 +460,63 @@ export function rollLudoDice(
   };
 }
 
+export function addPlayerToStartedLudoState(
+  state: LudoState,
+  userId: string,
+  preferredTeamId?: 'A' | 'B'
+): { ok: boolean; error?: string; state: LudoState } {
+  if (state.winnerUserId) {
+    return { ok: false, error: 'Match already completed', state };
+  }
+  if (state.playerOrder.includes(userId)) {
+    return { ok: true, state };
+  }
+  if (state.playerOrder.length >= 4) {
+    return { ok: false, error: 'Ludo board already has 4 players', state };
+  }
+  const usedColors = new Set(state.playerOrder.map((id) => state.colors[id]));
+  const color = LUDO_COLORS.find((c) => !usedColors.has(c)) || LUDO_COLORS[state.playerOrder.length];
+  const nextOrder = [...state.playerOrder, userId];
+  const nextColors = { ...state.colors, [userId]: color };
+  const nextPawns: Record<string, LudoPawn[]> = {
+    ...state.pawns,
+    [userId]: [
+      { id: 0, progress: -1 },
+      { id: 1, progress: -1 },
+      { id: 2, progress: -1 },
+      { id: 3, progress: -1 },
+    ],
+  };
+  const nextMissed = { ...(state.missedTurns || {}), [userId]: 0 };
+  const nextScores = { ...(state.scores || {}), [userId]: 0 };
+  let nextTeams = state.teams ? { ...state.teams } : undefined;
+  if (state.playMode === 'team') {
+    nextTeams = nextTeams || {};
+    const countA = nextOrder.filter((id) => nextTeams?.[id] === 'A').length;
+    const countB = nextOrder.filter((id) => nextTeams?.[id] === 'B').length;
+    nextTeams[userId] = preferredTeamId || (countA <= countB ? 'A' : 'B');
+  }
+  return {
+    ok: true,
+    state: {
+      ...state,
+      playerOrder: nextOrder,
+      colors: nextColors,
+      pawns: nextPawns,
+      missedTurns: nextMissed,
+      scores: nextScores,
+      teams: nextTeams,
+      lastEvent: `A player joined seat (${color.toUpperCase()}) mid-match!`,
+      lastEventType: 'info',
+    },
+  };
+}
+
 export function moveLudoPawn(
   state: LudoState,
   userId: string,
   pawnId: number,
-  options?: { protectedUserIds?: Set<string> }
+  options?: { protectedUserIds?: Set<string>; activeCandidateUserIds?: Set<string> }
 ): { ok: boolean; error?: string; state: LudoState; finished?: boolean } {
   if (state.winnerUserId) return { ok: false, error: 'Match completed', state };
   const currentUserId = state.playerOrder[state.currentTurnIndex];
@@ -554,7 +634,16 @@ export function moveLudoPawn(
         nextFinishedOrder.push(userId);
       }
       const targetFinishers = getLudoTargetFinishers(state.playerOrder.length, 'solo');
-      if (nextFinishedOrder.length >= targetFinishers) {
+      const noUnfinishedActivePeers = Boolean(
+        options?.activeCandidateUserIds &&
+          state.playerOrder.every(
+            (uid) =>
+              nextFinishedOrder.includes(uid) ||
+              (nextPawns[uid] || []).every((p) => p.progress === 56) ||
+              !options.activeCandidateUserIds?.has(uid)
+          )
+      );
+      if (nextFinishedOrder.length >= targetFinishers || noUnfinishedActivePeers) {
         const remaining = state.playerOrder
           .filter((uid) => !nextFinishedOrder.includes(uid))
           .sort((a, b) => (nextScores[b] || 0) - (nextScores[a] || 0));
@@ -573,7 +662,7 @@ export function moveLudoPawn(
             winnerUserId: firstWinnerId,
             lastEvent:
               state.playerOrder.length >= 3
-                ? `Match Complete! ${targetFinishers} players closed their play!`
+                ? `Match Complete! ${nextFinishedOrder.length} player${nextFinishedOrder.length === 1 ? '' : 's'} closed their play!`
                 : `Victory! All 4 pawns reached Home!`,
             lastEventType: 'home',
           },
@@ -848,6 +937,76 @@ export function createSnakeArenaState(
     tick: 0,
     timeLeftSec: 90,
     winnerUserId: null,
+  };
+}
+
+export function addPlayerToStartedSnakeState(
+  state: SnakeArenaState,
+  userId: string,
+  username: string
+): { ok: boolean; error?: string; state: SnakeArenaState } {
+  if (state.winnerUserId) {
+    return { ok: false, error: 'Match already completed', state };
+  }
+  if (state.snakes[userId]) {
+    return { ok: true, state };
+  }
+  const currentCount = Object.keys(state.snakes).length;
+  if (currentCount >= 8) {
+    return { ok: false, error: 'Snake Arena is full', state };
+  }
+  const occupied = new Set<string>();
+  Object.values(state.snakes).forEach((s) => {
+    if (s.alive) s.body.forEach((b) => occupied.add(`${b.x},${b.y}`));
+  });
+  const candidates: { x: number; y: number; dir: 'RIGHT' | 'LEFT' | 'UP' | 'DOWN' }[] = [
+    { x: 5, y: 5, dir: 'RIGHT' },
+    { x: 22, y: 14, dir: 'LEFT' },
+    { x: 22, y: 5, dir: 'DOWN' },
+    { x: 5, y: 14, dir: 'UP' },
+    { x: 14, y: 4, dir: 'DOWN' },
+    { x: 14, y: 15, dir: 'UP' },
+    { x: 6, y: 10, dir: 'RIGHT' },
+    { x: 21, y: 10, dir: 'LEFT' },
+  ];
+  let chosen = candidates[currentCount % candidates.length];
+  for (const c of candidates) {
+    if (!occupied.has(`${c.x},${c.y}`) && !occupied.has(`${c.x + 1},${c.y}`) && !occupied.has(`${c.x - 1},${c.y}`)) {
+      chosen = c;
+      break;
+    }
+  }
+  const body = [
+    { x: chosen.x, y: chosen.y },
+    {
+      x: chosen.dir === 'RIGHT' ? chosen.x - 1 : chosen.dir === 'LEFT' ? chosen.x + 1 : chosen.x,
+      y: chosen.dir === 'DOWN' ? chosen.y - 1 : chosen.dir === 'UP' ? chosen.y + 1 : chosen.y,
+    },
+    {
+      x: chosen.dir === 'RIGHT' ? chosen.x - 2 : chosen.dir === 'LEFT' ? chosen.x + 2 : chosen.x,
+      y: chosen.dir === 'DOWN' ? chosen.y - 2 : chosen.dir === 'UP' ? chosen.y + 2 : chosen.y,
+    },
+  ];
+  const color = SNAKE_PALETTE[currentCount % SNAKE_PALETTE.length];
+  return {
+    ok: true,
+    state: {
+      ...state,
+      snakes: {
+        ...state.snakes,
+        [userId]: {
+          userId,
+          username,
+          color,
+          body,
+          dir: chosen.dir,
+          nextDir: chosen.dir,
+          alive: true,
+          score: 0,
+          boostEnergy: 100,
+        },
+      },
+    },
   };
 }
 

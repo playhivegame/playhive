@@ -25,6 +25,7 @@ import type {
   Tournament,
   UsdtChainId,
   UsdtTransferRecord,
+  UsdtWallet,
   UserProfile,
 } from './src/types/platform.ts';
 import { computePlayerRanking } from './src/utils/ranking.ts';
@@ -874,6 +875,7 @@ app.get('/api/auth/google/url', (req, res) => {
     ? String(req.query.platform)
     : 'web') as PlatformType;
   const mode = req.query.mode === 'register' ? 'register' : 'login';
+  const flow = req.query.flow === 'redirect' ? 'redirect' : 'popup';
 
   const state = crypto.randomBytes(24).toString('hex');
   store.oauthStates.set(state, {
@@ -881,6 +883,7 @@ app.get('/api/auth/google/url', (req, res) => {
     origin,
     platform,
     mode,
+    flow,
     expiresAt: Date.now() + 10 * 60 * 1000,
   });
 
@@ -900,10 +903,22 @@ app.get('/api/auth/google/url', (req, res) => {
 app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req, res) => {
   const sendPopupHtml = (
     payload: { type: 'PLAYHIVE_GOOGLE_AUTH'; ok: boolean; exchangeCode?: string; error?: string },
-    targetOrigin?: string
+    targetOrigin?: string,
+    flow: 'popup' | 'redirect' = 'popup'
   ) => {
+    const baseRedirect = targetOrigin && targetOrigin !== '*' ? targetOrigin.replace(/\/+$/, '') : '';
+    const redirectFallbackUrl = payload.ok && payload.exchangeCode
+      ? `${baseRedirect}/?google_exchange=${encodeURIComponent(payload.exchangeCode)}`
+      : `${baseRedirect}/?google_error=${encodeURIComponent(payload.error || 'Google sign-in was cancelled or failed.')}`;
+
+    if (flow === 'redirect') {
+      res.redirect(302, redirectFallbackUrl);
+      return;
+    }
+
     const safePayloadJson = JSON.stringify(payload).replace(/</g, '\\u003c');
     const safeTargetOrigin = JSON.stringify(targetOrigin || '*').replace(/</g, '\\u003c');
+    const safeRedirectUrl = JSON.stringify(redirectFallbackUrl).replace(/</g, '\\u003c');
     const statusText = payload.ok
       ? 'Google sign-in complete. Returning to Play Hive...'
       : String(payload.error || 'Google sign-in was cancelled or failed.')
@@ -922,6 +937,7 @@ app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req,
     (function () {
       var payload = ${safePayloadJson};
       var origin = ${safeTargetOrigin};
+      var fallbackUrl = ${safeRedirectUrl};
       if (window.opener) {
         if (origin && origin !== '*') {
           window.opener.postMessage(payload, origin);
@@ -929,8 +945,11 @@ app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req,
           window.opener.postMessage({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: payload.error || 'Authentication failed.' }, '*');
         }
         window.close();
+        setTimeout(function () {
+          window.location.href = fallbackUrl;
+        }, 400);
       } else {
-        window.location.href = '/';
+        window.location.href = fallbackUrl;
       }
     })();
   </script>
@@ -945,18 +964,20 @@ app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req,
   const stateRecord = state ? store.oauthStates.get(state) : undefined;
   if (state) store.oauthStates.delete(state);
 
+  const callbackFlow = stateRecord?.flow === 'redirect' ? 'redirect' : 'popup';
+
   if (oauthError) {
-    sendPopupHtml({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Google authorization was cancelled.' }, stateRecord?.origin);
+    sendPopupHtml({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Google authorization was cancelled.' }, stateRecord?.origin, callbackFlow);
     return;
   }
   if (!stateRecord || Date.now() > stateRecord.expiresAt || !code) {
-    sendPopupHtml({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Invalid or expired OAuth state.' }, stateRecord?.origin);
+    sendPopupHtml({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Invalid or expired OAuth state.' }, stateRecord?.origin, callbackFlow);
     return;
   }
 
   const eff = store.getEffectiveGoogleAuth();
   if (!eff.enabled || !eff.configured) {
-    sendPopupHtml({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Google Sign-In is disabled.' }, stateRecord.origin);
+    sendPopupHtml({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Google Sign-In is disabled.' }, stateRecord.origin, callbackFlow);
     return;
   }
 
@@ -980,7 +1001,8 @@ app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req,
           ok: false,
           error: tokenJson.error_description || 'Could not exchange Google authorization code.',
         },
-        stateRecord.origin
+        stateRecord.origin,
+        callbackFlow
       );
       return;
     }
@@ -999,7 +1021,8 @@ app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req,
     if (!userInfoResp.ok || !email || !googleId || profile.email_verified === false) {
       sendPopupHtml(
         { type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Verified Google email address is required.' },
-        stateRecord.origin
+        stateRecord.origin,
+        callbackFlow
       );
       return;
     }
@@ -1017,7 +1040,8 @@ app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req,
       if (user.status !== 'active') {
         sendPopupHtml(
           { type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: `Account is ${user.status}.` },
-          stateRecord.origin
+          stateRecord.origin,
+          callbackFlow
         );
         return;
       }
@@ -1030,7 +1054,8 @@ app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req,
       if (!store.seoSettings.allowRegistration || !eff.allowSignup) {
         sendPopupHtml(
           { type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Google account sign-up is currently disabled by administrator.' },
-          stateRecord.origin
+          stateRecord.origin,
+          callbackFlow
         );
         return;
       }
@@ -1098,11 +1123,12 @@ app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req,
       userId: user.id,
       expiresAt: Date.now() + 60 * 1000,
     });
-    sendPopupHtml({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: true, exchangeCode }, stateRecord.origin);
+    sendPopupHtml({ type: 'PLAYHIVE_GOOGLE_AUTH', ok: true, exchangeCode }, stateRecord.origin, callbackFlow);
   } catch {
     sendPopupHtml(
       { type: 'PLAYHIVE_GOOGLE_AUTH', ok: false, error: 'Unexpected error communicating with Google OAuth.' },
-      stateRecord.origin
+      stateRecord.origin,
+      callbackFlow
     );
   }
 });
@@ -2153,6 +2179,17 @@ app.get('/api/rooms/:codeOrId/entry-info', (req, res) => {
     return;
   }
   const feeUsdt = roundUsdt(Number(room.entryFeeUsdt || 0));
+  const isFamilyMember = Boolean(
+    user && !user.isGuest && store.isUserFamilyMemberOfRoom(room, user.id)
+  );
+  const isParticipant = Boolean(
+    user && room.participants.some((p) => p.userId === user.id)
+  );
+  const effectiveMax =
+    room.gameId === 'ludo' && feeUsdt === 0 && (isFamilyMember || Boolean(user && room.approvedUserIds?.includes(user.id)))
+      ? Math.max(room.maxPlayers, 4)
+      : room.maxPlayers;
+
   if (feeUsdt > 0) {
     if (!user || user.isGuest || (user.subscription !== 'premium' && user.role !== 'admin')) {
       res.status(403).json({
@@ -2168,6 +2205,7 @@ app.get('/api/rooms/:codeOrId/entry-info', (req, res) => {
     res.json({
       roomId: room.id,
       code: room.code,
+      gameId: room.gameId,
       gameTitle: room.gameTitle,
       entryFeeUsdt: feeUsdt,
       platformFeePct: room.platformFeePct ?? store.paymentSettings.privateMatchFeePct,
@@ -2175,24 +2213,46 @@ app.get('/api/rooms/:codeOrId/entry-info', (req, res) => {
       winningPrizeUsdt: room.winningPrizeUsdt || 0,
       alreadyPaid,
       isHost,
+      isParticipant,
+      isFamilyMember,
       isApproved,
       joinRequestStatus: myRequest ? myRequest.status : isApproved ? 'approved' : 'none',
       isStarted: room.lifecycle === 'GAME_STARTED',
-      isFull: room.participants.length >= room.maxPlayers,
+      isFull: room.participants.length >= effectiveMax,
+      canRequestLateJoin:
+        room.lifecycle === 'GAME_STARTED' && !isParticipant && room.participants.length < room.maxPlayers,
     });
     return;
   }
+  const myRequest = user
+    ? (room.joinRequests || []).find((jr) => jr.userId === user.id)
+    : undefined;
+  const isApproved = Boolean(
+    user &&
+      (room.hostId === user.id ||
+        user.role === 'admin' ||
+        isParticipant ||
+        isFamilyMember ||
+        room.approvedUserIds?.includes(user.id) ||
+        room.lifecycle !== 'GAME_STARTED')
+  );
+  const lateCap = room.gameId === 'ludo' ? Math.max(room.maxPlayers, 4) : room.maxPlayers;
   res.json({
     roomId: room.id,
     code: room.code,
+    gameId: room.gameId,
     gameTitle: room.gameTitle,
     entryFeeUsdt: 0,
     alreadyPaid: true,
     isHost: Boolean(user && room.hostId === user.id),
-    isApproved: true,
-    joinRequestStatus: 'approved',
+    isParticipant,
+    isFamilyMember,
+    isApproved,
+    joinRequestStatus: myRequest ? myRequest.status : isApproved ? 'approved' : 'none',
     isStarted: room.lifecycle === 'GAME_STARTED',
-    isFull: room.participants.length >= room.maxPlayers,
+    isFull: room.participants.length >= effectiveMax,
+    canRequestLateJoin:
+      room.lifecycle === 'GAME_STARTED' && !isParticipant && room.participants.length < lateCap,
   });
 });
 
@@ -2243,34 +2303,51 @@ app.post('/api/rooms', requireAuth, (req, res) => {
 
 app.post('/api/rooms/:id/request-join', requireAuth, (req, res) => {
   const user = (req as express.Request & { authUser: UserProfile }).authUser;
-  if (user.isGuest || (user.subscription !== 'premium' && user.role !== 'admin')) {
+  const target = String(req.params.id || '').trim();
+  const room =
+    store.rooms.get(target) ||
+    Array.from(store.rooms.values()).find((r) => r.code.toUpperCase() === target.toUpperCase());
+  if (!room) {
+    res.status(404).json({ error: 'Room not found' });
+    return;
+  }
+  const isPaid = Boolean(room.entryFeeUsdt && room.entryFeeUsdt > 0);
+  if (isPaid && (user.isGuest || (user.subscription !== 'premium' && user.role !== 'admin'))) {
     res.status(403).json({
       error: 'Only active Hive Pro members can request entry to paid private matches.',
     });
     return;
   }
-  const target = String(req.params.id || '').trim();
-  const room =
-    store.rooms.get(target) ||
-    Array.from(store.rooms.values()).find((r) => r.code.toUpperCase() === target.toUpperCase());
-  if (!room || !room.entryFeeUsdt || room.entryFeeUsdt <= 0) {
-    res.status(404).json({ error: 'Paid Pro room not found' });
+  if (
+    isPaid &&
+    store.getAdminTeamParticipantConflict(
+      [...room.participants.map((p) => p.userId), ...(room.approvedUserIds || [])],
+      user.id
+    )
+  ) {
+    res.status(403).json({
+      error: 'Two Admin Team members cannot play against each other in the same entry-fee match.',
+    });
     return;
   }
-  if (room.lifecycle === 'GAME_STARTED' || room.lifecycle === 'RESULTS_AND_REWARDS') {
-    res.status(400).json({ error: 'This match has already started or completed.' });
+  if (room.lifecycle === 'GAME_COMPLETED' || room.lifecycle === 'RESULTS_AND_REWARDS') {
+    res.status(400).json({ error: 'This match has already finished.' });
     return;
   }
   if (room.participants.some((p) => p.userId === user.id)) {
     res.json({ ok: true, status: 'approved', room: sanitizeRoomForViewer(room, user) });
     return;
   }
-  if (room.participants.length >= room.maxPlayers) {
-    res.status(400).json({ error: 'Room seats are full.' });
+  const maxAllowed =
+    room.gameId === 'ludo' && !isPaid ? Math.max(room.maxPlayers, 4) : room.maxPlayers;
+  if (room.participants.length >= maxAllowed) {
+    res.status(400).json({ error: 'All seats on this board are full.' });
     return;
   }
+  const isFamily = !user.isGuest && store.isUserFamilyMemberOfRoom(room, user.id);
   if (!Array.isArray(room.approvedUserIds)) room.approvedUserIds = [room.hostId];
-  if (room.approvedUserIds.includes(user.id)) {
+  if (room.approvedUserIds.includes(user.id) || (isFamily && !isPaid)) {
+    if (!room.approvedUserIds.includes(user.id)) room.approvedUserIds.push(user.id);
     res.json({ ok: true, status: 'approved', room: sanitizeRoomForViewer(room, user) });
     return;
   }
@@ -2298,12 +2375,21 @@ app.post('/api/rooms/:id/request-join', requireAuth, (req, res) => {
     room.joinRequests.unshift(existingReq);
   }
 
+  const isStarted = room.lifecycle === 'GAME_STARTED';
   pushUserNotification({
     recipientUserId: room.hostId,
     category: 'invite',
     priority: 'important',
-    title: `Pro Join Request · Room ${room.code}`,
-    message: `${user.username} asked to join your ${room.entryFeeUsdt.toFixed(2)} USDT ${room.gameTitle} match. Approve in Room Lobby.`,
+    title: isStarted
+      ? `Live Join Request · Room ${room.code}`
+      : isPaid
+      ? `Pro Join Request · Room ${room.code}`
+      : `Join Request · Room ${room.code}`,
+    message: isStarted
+      ? `${user.username} asked to join your running ${room.gameTitle} match (${room.participants.length}/${maxAllowed} seats). Approve in Room!`
+      : isPaid
+      ? `${user.username} asked to join your ${(room.entryFeeUsdt || 0).toFixed(2)} USDT ${room.gameTitle} match. Approve in Room Lobby.`
+      : `${user.username} asked to join ${room.gameTitle} (${room.code}).`,
     targetView: 'rooms',
     meta: { roomId: room.id, roomCode: room.code, requesterUserId: user.id },
   });
@@ -2335,6 +2421,26 @@ app.post('/api/rooms/:id/respond-join-request', requireAuth, (req, res) => {
     res.status(404).json({ error: 'Join request not found' });
     return;
   }
+  const isPaid = Boolean(room.entryFeeUsdt && room.entryFeeUsdt > 0);
+  const maxAllowed =
+    room.gameId === 'ludo' && !isPaid ? Math.max(room.maxPlayers, 4) : room.maxPlayers;
+  if (
+    decision === 'approved' &&
+    isPaid &&
+    store.getAdminTeamParticipantConflict(
+      [...room.participants.map((p) => p.userId), ...(room.approvedUserIds || [])],
+      targetUserId
+    )
+  ) {
+    res.status(400).json({
+      error: 'Two Admin Team members cannot compete in the same entry-fee match.',
+    });
+    return;
+  }
+  if (decision === 'approved' && room.participants.length >= maxAllowed) {
+    res.status(400).json({ error: 'All seats on this board are already filled.' });
+    return;
+  }
   joinReq.status = decision;
   joinReq.respondedAt = Date.now();
   if (!Array.isArray(room.approvedUserIds)) room.approvedUserIds = [room.hostId];
@@ -2348,15 +2454,28 @@ app.post('/api/rooms/:id/respond-join-request', requireAuth, (req, res) => {
     priority: decision === 'approved' ? 'important' : 'info',
     title:
       decision === 'approved'
-        ? `Approved! Room ${room.code} (${(room.entryFeeUsdt || 0).toFixed(2)} USDT)`
+        ? isPaid
+          ? `Approved! Room ${room.code} (${(room.entryFeeUsdt || 0).toFixed(2)} USDT)`
+          : `Approved to Join Live Match · Room ${room.code}`
         : `Join Request Declined · Room ${room.code}`,
     message:
       decision === 'approved'
-        ? `${user.username} approved your request for ${room.gameTitle}. Pay the ${(room.entryFeeUsdt || 0).toFixed(2)} USDT entry fee to enter!`
+        ? isPaid
+          ? `${user.username} approved your request for ${room.gameTitle}. Pay the ${(room.entryFeeUsdt || 0).toFixed(2)} USDT entry fee to enter!`
+          : `${user.username} approved your request to join ${room.gameTitle}! Tap Join to enter your seat.`
         : `${user.username} declined your join request for ${room.gameTitle} (${room.code}).`,
     targetView: 'rooms',
     meta: { roomId: room.id, roomCode: room.code },
   });
+  if (decision === 'approved') {
+    broadcastToUser(targetUserId, 'room:join_approved', {
+      roomId: room.id,
+      roomCode: room.code,
+      gameTitle: room.gameTitle,
+      entryFeeUsdt: room.entryFeeUsdt || 0,
+      isStarted: room.lifecycle === 'GAME_STARTED',
+    });
+  }
   broadcastToRoom(room.id, 'room:state', room);
   broadcastRoomsSnapshot();
   res.json({ ok: true, room, request: joinReq });
@@ -2388,6 +2507,19 @@ app.post('/api/rooms/:id/invite-pro', requireAuth, (req, res) => {
     (targetUser.isGuest || (targetUser.subscription !== 'premium' && targetUser.role !== 'admin'))
   ) {
     res.status(403).json({ error: 'Only Hive Pro members can be invited to paid private rooms.' });
+    return;
+  }
+  if (
+    room.entryFeeUsdt &&
+    room.entryFeeUsdt > 0 &&
+    store.getAdminTeamParticipantConflict(
+      [...room.participants.map((p) => p.userId), ...(room.approvedUserIds || [])],
+      targetUser.id
+    )
+  ) {
+    res.status(403).json({
+      error: 'Two Admin Team members cannot play against each other in the same entry-fee match.',
+    });
     return;
   }
   if (!Array.isArray(room.approvedUserIds)) room.approvedUserIds = [room.hostId];
@@ -2456,8 +2588,8 @@ app.post('/api/rooms/:id/pay-entry', requireAuth, paymentRateLimit, (req, res) =
     res.json({ ok: true, room, wallet: store.getOrCreateUsdtWallet(user.id) });
     return;
   }
-  if (room.lifecycle === 'GAME_STARTED' || room.lifecycle === 'RESULTS_AND_REWARDS') {
-    res.status(400).json({ error: 'Match already started or completed.' });
+  if (room.lifecycle === 'GAME_COMPLETED' || room.lifecycle === 'RESULTS_AND_REWARDS') {
+    res.status(400).json({ error: 'Match has already completed.' });
     return;
   }
   const isApproved =
@@ -2468,6 +2600,17 @@ app.post('/api/rooms/:id/pay-entry', requireAuth, paymentRateLimit, (req, res) =
   if (!isApproved) {
     res.status(403).json({
       error: 'Ask the match host to approve your join request (or wait for an invite) before paying the entry fee.',
+    });
+    return;
+  }
+  if (
+    store.getAdminTeamParticipantConflict(
+      room.participants.map((p) => p.userId),
+      user.id
+    )
+  ) {
+    res.status(403).json({
+      error: 'Two Admin Team members cannot compete in the same entry-fee match.',
     });
     return;
   }
@@ -2551,7 +2694,11 @@ app.post('/api/matchmaking', requireAuth, (req, res) => {
           r.lifecycle === 'PLAYERS_JOINING' ||
           r.lifecycle === 'READY_CHECK') &&
         r.participants.length < r.maxPlayers &&
-        !r.participants.some((p) => p.userId === user.id)
+        !r.participants.some((p) => p.userId === user.id) &&
+        !store.getAdminTeamParticipantConflict(
+          [...r.participants.map((p) => p.userId), ...(r.approvedUserIds || [])],
+          user.id
+        )
     );
 
     if (openPaidRoom) {
@@ -3333,6 +3480,20 @@ app.post('/api/tournaments/:id/join', requireAuth, (req, res) => {
     res.status(409).json({ error: `Registration status: ${existing.approvalStatus}` });
     return;
   }
+  const isEntryFeeTournament = t.entryType === 'premium' || Boolean(t.entryFeeUsdt && t.entryFeeUsdt > 0);
+  if (
+    isEntryFeeTournament &&
+    store.getAdminTeamParticipantConflict(
+      t.participants.filter((p) => p.approvalStatus !== 'rejected').map((p) => p.userId),
+      user.id
+    )
+  ) {
+    res.status(403).json({
+      error:
+        'An Admin Team member is already registered in this entry-fee tournament. Two Admin Team members cannot play in the same entry-fee tournament.',
+    });
+    return;
+  }
   let approvedCount = 0;
   for (const p of t.participants) {
     if (p.approvalStatus === 'approved') approvedCount += 1;
@@ -3340,6 +3501,22 @@ app.post('/api/tournaments/:id/join', requireAuth, (req, res) => {
   if (approvedCount >= t.maxParticipants) {
     res.status(400).json({ error: 'Tournament approved roster is full' });
     return;
+  }
+
+  let walletAfterEntry: UsdtWallet | undefined;
+  if (t.entryFeeUsdt && t.entryFeeUsdt > 0) {
+    const walletOwnerId = user.role === 'admin' ? ADMIN_TREASURY_ID : user.id;
+    if (!requireWalletPassword(walletOwnerId, req.body?.walletPassword, res)) {
+      return;
+    }
+    const charged = store.chargeTournamentEntryFee(t, user.id);
+    if (!charged.ok) {
+      res.status(400).json({ error: charged.error || 'Could not charge tournament USDT entry fee' });
+      return;
+    }
+    emitWalletUpdate(walletOwnerId);
+    emitWalletUpdate(ADMIN_TREASURY_ID);
+    walletAfterEntry = store.getOrCreateUsdtWallet(walletOwnerId);
   }
 
   t.participants.push({
@@ -3356,15 +3533,21 @@ app.post('/api/tournaments/:id/join', requireAuth, (req, res) => {
     user.achievements.push('tournament_entry');
     user.xp += ACHIEVEMENT_DEFS.tournament_entry.xpReward;
   }
+  store.scheduleSave();
   broadcastTournamentsSnapshot();
   pushAdminNotification({
     category: 'tournament',
     priority: 'info',
     title: 'Tournament Registration Pending',
-    message: `${user.username} applied to enter "${t.title}".`,
+    message: `${user.username} applied to enter "${t.title}"${t.entryFeeUsdt && t.entryFeeUsdt > 0 ? ` (${t.entryFeeUsdt.toFixed(2)} USDT escrowed)` : ''}.`,
     targetView: 'admin',
   });
-  res.json({ ok: true, tournament: store.serializeTournamentForUser(t, user.id), user });
+  res.json({
+    ok: true,
+    tournament: store.serializeTournamentForUser(t, user.id),
+    user,
+    wallet: walletAfterEntry,
+  });
 });
 
 // ==========================================
@@ -3949,6 +4132,8 @@ app.post('/api/admin/tournaments', requireAdmin, (req, res) => {
   const visibility: 'global' | 'private' = req.body?.visibility === 'private' ? 'private' : 'global';
   const privateCode =
     visibility === 'private' ? `TRN${crypto.randomBytes(3).toString('hex').toUpperCase()}` : undefined;
+  const rawFee = Number(req.body?.entryFeeUsdt || 0);
+  const entryFeeUsdt = Number.isFinite(rawFee) && rawFee >= 0.5 && rawFee <= 10000 ? roundUsdt(rawFee) : 0;
   const maxParticipants = Math.max(4, Math.min(100000, Number(req.body?.maxParticipants || 16)));
   const playersPerMatch = game.id === 'ludo' ? 4 : 2;
   const t: Tournament = {
@@ -3973,12 +4158,17 @@ app.post('/api/admin/tournaments', requireAdmin, (req, res) => {
     prizeCoins: Math.max(0, Number(req.body?.prizeCoins || 1000)),
     prizeXp: Math.max(0, Number(req.body?.prizeXp || 500)),
     entryType: req.body?.entryType === 'premium' ? 'premium' : 'free',
+    entryFeeUsdt: entryFeeUsdt > 0 ? entryFeeUsdt : undefined,
+    escrowPoolUsdt: entryFeeUsdt > 0 ? 0 : undefined,
+    paidEntryUserIds: entryFeeUsdt > 0 ? [] : undefined,
+    escrowSettled: entryFeeUsdt > 0 ? false : undefined,
     startsAt: Date.now() + 1000 * 60 * 60 * 24,
     participants: [],
     matches: [],
     championId: null,
   };
   store.tournaments.set(t.id, t);
+  store.scheduleSave();
   broadcastTournamentsSnapshot();
   res.json({ ok: true, tournament: store.serializeTournamentForUser(t, adminUser.id) });
 });
@@ -4145,7 +4335,20 @@ app.post('/api/admin/tournaments/:id/registrations', requireAdmin, (req, res) =>
     res.status(404).json({ error: 'Registration request not found' });
     return;
   }
+  const isEntryFeeTournament = t.entryType === 'premium' || Boolean(t.entryFeeUsdt && t.entryFeeUsdt > 0);
   if (decision === 'approved') {
+    if (
+      isEntryFeeTournament &&
+      store.getAdminTeamParticipantConflict(
+        t.participants.filter((p) => p.approvalStatus === 'approved').map((p) => p.userId),
+        participant.userId
+      )
+    ) {
+      res.status(400).json({
+        error: 'Two Admin Team members cannot compete in the same entry-fee tournament.',
+      });
+      return;
+    }
     let approvedCount = 0;
     for (const p of t.participants) {
       if (p.approvalStatus === 'approved') approvedCount += 1;
@@ -4154,8 +4357,15 @@ app.post('/api/admin/tournaments/:id/registrations', requireAdmin, (req, res) =>
       res.status(400).json({ error: 'Maximum approved participants reached' });
       return;
     }
+  } else if (t.entryFeeUsdt && t.entryFeeUsdt > 0) {
+    const ref = store.refundTournamentEntryFee(t, participant.userId, 'Tournament registration declined');
+    if (ref.refunded) {
+      emitWalletUpdate(participant.userId);
+      emitWalletUpdate(ADMIN_TREASURY_ID);
+    }
   }
   participant.approvalStatus = decision;
+  store.scheduleSave();
   broadcastTournamentsSnapshot();
   pushUserNotification({
     recipientUserId: participant.userId,
@@ -4168,7 +4378,7 @@ app.post('/api/admin/tournaments/:id/registrations', requireAdmin, (req, res) =>
     message:
       decision === 'approved'
         ? `Your registration for ${t.title} has been approved!`
-        : `Your registration for ${t.title} was declined by an administrator.`,
+        : `Your registration for ${t.title} was declined by an administrator.${t.entryFeeUsdt && t.entryFeeUsdt > 0 ? ` Any paid ${t.entryFeeUsdt.toFixed(2)} USDT entry was refunded.` : ''}`,
     targetView: 'tournaments',
   });
   res.json({ ok: true, tournament: store.serializeTournamentForUser(t, adminUser.id) });
@@ -4181,19 +4391,25 @@ app.post('/api/admin/tournaments/:id/approve-all', requireAdmin, (req, res) => {
     res.status(404).json({ error: 'Tournament not found' });
     return;
   }
-  let approvedCount = 0;
-  for (const p of t.participants) {
-    if (p.approvalStatus === 'approved') approvedCount += 1;
-  }
+  const isEntryFeeTournament = t.entryType === 'premium' || Boolean(t.entryFeeUsdt && t.entryFeeUsdt > 0);
+  const approvedIds = t.participants
+    .filter((p) => p.approvalStatus === 'approved')
+    .map((p) => p.userId);
+  let approvedCount = approvedIds.length;
   let newlyApproved = 0;
   for (const p of t.participants) {
     if (approvedCount >= t.maxParticipants) break;
     if (p.approvalStatus === 'pending') {
+      if (isEntryFeeTournament && store.getAdminTeamParticipantConflict(approvedIds, p.userId)) {
+        continue;
+      }
       p.approvalStatus = 'approved';
+      approvedIds.push(p.userId);
       approvedCount += 1;
       newlyApproved += 1;
     }
   }
+  store.scheduleSave();
   broadcastTournamentsSnapshot();
   res.json({
     ok: true,
@@ -4210,6 +4426,7 @@ app.post('/api/admin/tournaments/:id/start', requireAdmin, (req, res) => {
     res.status(400).json({ error: started.error || 'Could not start tournament' });
     return;
   }
+  store.scheduleSave();
   broadcastTournamentsSnapshot();
   res.json({ ok: true, tournament: store.serializeTournamentForUser(started.tournament, adminUser.id) });
 });
@@ -4221,17 +4438,26 @@ app.post('/api/admin/tournaments/:id/auto-advance-round', requireAdmin, (req, re
     res.status(400).json({ error: advanced.error || 'Could not advance tournament round' });
     return;
   }
+  if (advanced.usdtSettlement?.settled && advanced.usdtSettlement.prizeUsdt > 0) {
+    emitWalletUpdate(advanced.usdtSettlement.championUserId);
+    emitWalletUpdate(ADMIN_TREASURY_ID);
+  }
   if (advanced.champion) {
-    broadcastToUser(advanced.champion.id, 'user:updated', advanced.champion);
+    broadcastToUser(advanced.champion.id, 'user:updated', store.serializeUserWithProtection(advanced.champion));
+    const usdtText =
+      advanced.usdtSettlement?.settled && advanced.usdtSettlement.prizeUsdt > 0
+        ? ` and +${advanced.usdtSettlement.prizeUsdt.toFixed(2)} USDT`
+        : '';
     pushUserNotification({
       recipientUserId: advanced.champion.id,
       category: 'tournament',
       priority: 'important',
       title: `Tournament Champion: ${advanced.tournament.title}!`,
-      message: `Congratulations! +${advanced.tournament.prizeCoins} Hive Coins and +${advanced.tournament.prizeXp} XP awarded.`,
+      message: `Congratulations! +${advanced.tournament.prizeCoins} Hive Coins, +${advanced.tournament.prizeXp} XP${usdtText} awarded.`,
       targetView: 'tournaments',
     });
   }
+  store.scheduleSave();
   broadcastTournamentsSnapshot();
   res.json({
     ok: true,
@@ -4250,23 +4476,51 @@ app.post('/api/admin/tournaments/:id/resolve-match', requireAdmin, (req, res) =>
     res.status(400).json({ error: resolved.error || 'Could not resolve bracket match' });
     return;
   }
+  if (resolved.usdtSettlement?.settled && resolved.usdtSettlement.prizeUsdt > 0) {
+    emitWalletUpdate(resolved.usdtSettlement.championUserId);
+    emitWalletUpdate(ADMIN_TREASURY_ID);
+  }
   if (resolved.champion) {
-    broadcastToUser(resolved.champion.id, 'user:updated', resolved.champion);
+    broadcastToUser(resolved.champion.id, 'user:updated', store.serializeUserWithProtection(resolved.champion));
+    const usdtText =
+      resolved.usdtSettlement?.settled && resolved.usdtSettlement.prizeUsdt > 0
+        ? ` and +${resolved.usdtSettlement.prizeUsdt.toFixed(2)} USDT`
+        : '';
     pushUserNotification({
       recipientUserId: resolved.champion.id,
       category: 'tournament',
       priority: 'important',
       title: `Tournament Champion: ${resolved.tournament.title}!`,
-      message: `Congratulations! +${resolved.tournament.prizeCoins} Hive Coins and +${resolved.tournament.prizeXp} XP awarded.`,
+      message: `Congratulations! +${resolved.tournament.prizeCoins} Hive Coins, +${resolved.tournament.prizeXp} XP${usdtText} awarded.`,
       targetView: 'tournaments',
     });
   }
+  store.scheduleSave();
   broadcastTournamentsSnapshot();
   res.json({ ok: true, tournament: store.serializeTournamentForUser(resolved.tournament, adminUser.id) });
 });
 
 app.delete('/api/admin/tournaments/:id', requireAdmin, (req, res) => {
+  const existing = store.tournaments.get(req.params.id);
+  if (existing && existing.status !== 'COMPLETED' && existing.entryFeeUsdt && existing.entryFeeUsdt > 0 && !existing.escrowSettled) {
+    const refunds = store.refundAllTournamentEntries(existing, 'Tournament cancelled by administrator');
+    if (refunds.length > 0) {
+      emitWalletUpdate(ADMIN_TREASURY_ID);
+      for (const r of refunds) {
+        emitWalletUpdate(r.userId);
+        pushUserNotification({
+          recipientUserId: r.userId,
+          category: 'tournament',
+          priority: 'important',
+          title: `Tournament Refunded (+${r.amountUsdt.toFixed(2)} USDT)`,
+          message: `"${existing.title}" was closed by admin. Your ${r.amountUsdt.toFixed(2)} USDT entry was refunded.`,
+          targetView: 'tournaments',
+        });
+      }
+    }
+  }
   store.tournaments.delete(req.params.id);
+  store.scheduleSave();
   broadcastTournamentsSnapshot();
   res.json({ ok: true });
 });
@@ -4430,11 +4684,42 @@ app.put('/api/admin/payment-settings', requireAdmin, (req, res) => {
     }
   }
 
-  const privateMatchFeePctRaw = req.body?.privateMatchFeePct;
-  const privateMatchFeePct =
-    privateMatchFeePctRaw !== undefined && Number.isFinite(Number(privateMatchFeePctRaw))
-      ? Math.max(0, Math.min(50, Math.round(Number(privateMatchFeePctRaw) * 100) / 100))
-      : prev.privateMatchFeePct;
+  const clampPct = (val: unknown, fallback: number): number =>
+    val !== undefined && val !== '' && Number.isFinite(Number(val))
+      ? Math.max(0, Math.min(100, Math.round(Number(val) * 100) / 100))
+      : fallback;
+
+  const hasMatchWinnerPct =
+    req.body?.matchWinnerPct !== undefined && Number.isFinite(Number(req.body?.matchWinnerPct));
+  const hasPrivateFeePct =
+    req.body?.privateMatchFeePct !== undefined && Number.isFinite(Number(req.body?.privateMatchFeePct));
+
+  let matchWinnerPct = clampPct(
+    req.body?.matchWinnerPct,
+    prev.matchWinnerPct ?? Math.max(0, Math.min(100, roundUsdt(100 - prev.privateMatchFeePct)))
+  );
+  let privateMatchFeePct = clampPct(req.body?.privateMatchFeePct, prev.privateMatchFeePct);
+  if (hasMatchWinnerPct && !hasPrivateFeePct) {
+    privateMatchFeePct = Math.max(0, Math.min(50, roundUsdt(100 - matchWinnerPct)));
+  } else if (hasPrivateFeePct && !hasMatchWinnerPct) {
+    privateMatchFeePct = Math.min(50, privateMatchFeePct);
+    matchWinnerPct = roundUsdt(100 - privateMatchFeePct);
+  } else {
+    privateMatchFeePct = Math.min(50, privateMatchFeePct);
+  }
+
+  const adminTeamMatchWinnerPct = clampPct(
+    req.body?.adminTeamMatchWinnerPct,
+    prev.adminTeamMatchWinnerPct ?? matchWinnerPct
+  );
+  const tournamentWinnerPct = clampPct(
+    req.body?.tournamentWinnerPct,
+    prev.tournamentWinnerPct ?? 90
+  );
+  const tournamentAdminTeamWinnerPct = clampPct(
+    req.body?.tournamentAdminTeamWinnerPct,
+    prev.tournamentAdminTeamWinnerPct ?? tournamentWinnerPct
+  );
 
   store.paymentSettings = {
     ...prev,
@@ -4444,11 +4729,16 @@ app.put('/api/admin/payment-settings', requireAdmin, (req, res) => {
     autoApproveCrypto,
     autoValidateWalletPurchase,
     privateMatchFeePct,
+    matchWinnerPct,
+    adminTeamMatchWinnerPct,
+    tournamentWinnerPct,
+    tournamentAdminTeamWinnerPct,
     activeChain,
     chainAddresses: nextChainAddresses,
     cryptoInstructions,
   };
   store.applyChainToAllWallets(activeChain);
+  store.saveNow();
 
   const publicConfig = store.getPublicPaymentConfig();
   broadcastToAll('payments:config_updated', publicConfig);

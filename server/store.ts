@@ -85,6 +85,7 @@ export interface OAuthStateRecord {
   origin: string;
   platform: 'web' | 'android' | 'desktop';
   mode: 'login' | 'register';
+  flow?: 'popup' | 'redirect';
   expiresAt: number;
 }
 
@@ -382,6 +383,10 @@ class PlatformStore {
     autoApproveCrypto: false,
     autoValidateWalletPurchase: true,
     privateMatchFeePct: 10,
+    matchWinnerPct: 90,
+    adminTeamMatchWinnerPct: 90,
+    tournamentWinnerPct: 90,
+    tournamentAdminTeamWinnerPct: 90,
     activeChain: 'TRC20',
     chainAddresses: { ...this.initialChainAddresses },
     cryptoInstructions:
@@ -1046,6 +1051,12 @@ class PlatformStore {
       standardEnabled: this.paymentSettings.showPaymentMethods && this.paymentSettings.standardEnabled,
       autoValidateWalletPurchase: this.paymentSettings.autoValidateWalletPurchase,
       privateMatchFeePct: this.paymentSettings.privateMatchFeePct,
+      matchWinnerPct:
+        this.paymentSettings.matchWinnerPct ??
+        Math.max(0, Math.min(100, roundUsdt(100 - (this.paymentSettings.privateMatchFeePct ?? 10)))),
+      adminTeamMatchWinnerPct: this.paymentSettings.adminTeamMatchWinnerPct ?? 90,
+      tournamentWinnerPct: this.paymentSettings.tournamentWinnerPct ?? 90,
+      tournamentAdminTeamWinnerPct: this.paymentSettings.tournamentAdminTeamWinnerPct ?? 90,
       activeChain,
       activeChainName: meta.name,
       activeChainAddress: activeAddr,
@@ -1062,6 +1073,11 @@ class PlatformStore {
   computeWinningPrizeUsdt(poolUsdt: number, feePct: number): number {
     const clampedFee = Math.max(0, Math.min(50, Number(feePct) || 0));
     return roundUsdt(poolUsdt * (1 - clampedFee / 100));
+  }
+
+  computeWinnerShareAmount(poolUsdt: number, winnerSharePct: number): number {
+    const clampedPct = Math.max(0, Math.min(100, Number(winnerSharePct) || 0));
+    return roundUsdt(poolUsdt * (clampedPct / 100));
   }
 
   chargeMatchEntryFee(
@@ -1270,7 +1286,19 @@ class PlatformStore {
 
     room.escrowSettled = true;
     const feePct = room.platformFeePct ?? this.paymentSettings.privateMatchFeePct;
-    const winningPrizeUsdt = this.computeWinningPrizeUsdt(totalPoolUsdt, feePct);
+    const defaultRegularPct = Math.max(0, Math.min(100, roundUsdt(100 - feePct)));
+    const regularWinnerPct =
+      typeof this.paymentSettings.matchWinnerPct === 'number'
+        ? Math.max(0, Math.min(100, this.paymentSettings.matchWinnerPct))
+        : defaultRegularPct;
+    const adminTeamWinnerPct =
+      typeof this.paymentSettings.adminTeamMatchWinnerPct === 'number'
+        ? Math.max(0, Math.min(100, this.paymentSettings.adminTeamMatchWinnerPct))
+        : regularWinnerPct;
+
+    const anyAdminTeamWinner = humanWinners.some((wid) => this.isAdminTeamMember(wid));
+    const effectiveWinnerPct = anyAdminTeamWinner ? adminTeamWinnerPct : regularWinnerPct;
+    const winningPrizeUsdt = this.computeWinnerShareAmount(totalPoolUsdt, effectiveWinnerPct);
     const platformFeeUsdt = Math.max(0, roundUsdt(totalPoolUsdt - winningPrizeUsdt));
     room.winningPrizeUsdt = winningPrizeUsdt;
 
@@ -1299,6 +1327,7 @@ class PlatformStore {
         winnerWallet.updatedAt = now;
       }
 
+      const isAdmMember = this.isAdminTeamMember(wid);
       const transfer: UsdtTransferRecord = {
         id: `utx_${crypto.randomBytes(6).toString('hex')}`,
         type: 'match_prize',
@@ -1313,7 +1342,7 @@ class PlatformStore {
         toUsername: winnerWallet.ownerUsername,
         toAddress: winnerWallet.address,
         txHash: `usdt_prize_${room.code.toLowerCase()}_${crypto.randomBytes(8).toString('hex')}`,
-        note: `Winner payout for ${room.gameTitle} Private Room ${room.code} (${feePct}% platform fee deducted)`,
+        note: `Winner payout (${effectiveWinnerPct}%${isAdmMember ? ' Admin Team split' : ''}) for ${room.gameTitle} Private Room ${room.code}`,
         status: 'completed',
         createdAt: now,
         reviewedBy: 'match_escrow',
@@ -1331,6 +1360,245 @@ class PlatformStore {
       platformFeeUsdt,
       payouts,
       refunds: [],
+    };
+  }
+
+  chargeTournamentEntryFee(
+    tournament: Tournament,
+    userId: string
+  ): { ok: boolean; error?: string; transfer?: UsdtTransferRecord } {
+    const feeUsdt = roundUsdt(Number(tournament.entryFeeUsdt || 0));
+    if (feeUsdt <= 0) return { ok: true };
+
+    if (!Array.isArray(tournament.paidEntryUserIds)) tournament.paidEntryUserIds = [];
+    if (tournament.paidEntryUserIds.includes(userId)) {
+      return { ok: true };
+    }
+
+    const user = this.users.get(userId);
+    if (!user || user.status !== 'active') {
+      return { ok: false, error: 'Active player account required' };
+    }
+    if (user.isGuest) {
+      return { ok: false, error: 'Sign in with a registered account to pay USDT tournament entry fees.' };
+    }
+
+    const playerWallet = this.getOrCreateUsdtWallet(userId);
+    const adminWallet = this.getAdminTreasuryWallet();
+    if (playerWallet.ownerId !== adminWallet.ownerId && playerWallet.balanceUsdt < feeUsdt) {
+      return {
+        ok: false,
+        error: `Insufficient USDT balance. Tournament entry requires ${feeUsdt.toFixed(2)} USDT (Available: ${playerWallet.balanceUsdt.toFixed(2)} USDT).`,
+      };
+    }
+
+    const activeChain = this.paymentSettings.activeChain;
+    const meta = getChainMeta(activeChain);
+    const now = Date.now();
+
+    if (playerWallet.ownerId !== adminWallet.ownerId) {
+      playerWallet.balanceUsdt = roundUsdt(playerWallet.balanceUsdt - feeUsdt);
+      playerWallet.totalSentUsdt = roundUsdt(playerWallet.totalSentUsdt + feeUsdt);
+      playerWallet.updatedAt = now;
+
+      adminWallet.balanceUsdt = roundUsdt(adminWallet.balanceUsdt + feeUsdt);
+      adminWallet.totalReceivedUsdt = roundUsdt(adminWallet.totalReceivedUsdt + feeUsdt);
+      adminWallet.updatedAt = now;
+    }
+
+    const transfer: UsdtTransferRecord = {
+      id: `utx_${crypto.randomBytes(6).toString('hex')}`,
+      type: 'match_entry',
+      chain: activeChain,
+      networkLabel: meta.networkLabel,
+      currency: 'USDT',
+      amountUsdt: feeUsdt,
+      fromOwnerId: playerWallet.ownerId,
+      fromUsername: playerWallet.ownerUsername,
+      fromAddress: playerWallet.address,
+      toOwnerId: adminWallet.ownerId,
+      toUsername: adminWallet.ownerUsername,
+      toAddress: adminWallet.address,
+      txHash: `usdt_tour_entry_${tournament.id}_${crypto.randomBytes(8).toString('hex')}`,
+      note: `Tournament Entry Escrow: ${tournament.title}`,
+      status: 'completed',
+      createdAt: now,
+      reviewedBy: 'tournament_escrow',
+      reviewedAt: now,
+    };
+    this.usdtTransfers.unshift(transfer);
+    if (this.usdtTransfers.length > 500) this.usdtTransfers.length = 500;
+
+    tournament.paidEntryUserIds.push(userId);
+    tournament.escrowPoolUsdt = roundUsdt((tournament.escrowPoolUsdt || 0) + feeUsdt);
+    return { ok: true, transfer };
+  }
+
+  refundTournamentEntryFee(
+    tournament: Tournament,
+    userId: string,
+    reason = 'Tournament entry refunded'
+  ): { refunded: boolean; amountUsdt: number; transfer?: UsdtTransferRecord } {
+    const feeUsdt = roundUsdt(Number(tournament.entryFeeUsdt || 0));
+    if (feeUsdt <= 0 || tournament.escrowSettled || !tournament.paidEntryUserIds?.includes(userId)) {
+      return { refunded: false, amountUsdt: 0 };
+    }
+
+    tournament.paidEntryUserIds = tournament.paidEntryUserIds.filter((id) => id !== userId);
+    tournament.escrowPoolUsdt = Math.max(0, roundUsdt((tournament.escrowPoolUsdt || 0) - feeUsdt));
+
+    const playerWallet = this.getOrCreateUsdtWallet(userId);
+    const adminWallet = this.getAdminTreasuryWallet();
+    const activeChain = this.paymentSettings.activeChain;
+    const meta = getChainMeta(activeChain);
+    const now = Date.now();
+
+    if (playerWallet.ownerId !== adminWallet.ownerId) {
+      adminWallet.balanceUsdt = Math.max(0, roundUsdt(adminWallet.balanceUsdt - feeUsdt));
+      adminWallet.totalSentUsdt = roundUsdt(adminWallet.totalSentUsdt + feeUsdt);
+      adminWallet.updatedAt = now;
+
+      playerWallet.balanceUsdt = roundUsdt(playerWallet.balanceUsdt + feeUsdt);
+      playerWallet.totalReceivedUsdt = roundUsdt(playerWallet.totalReceivedUsdt + feeUsdt);
+      playerWallet.updatedAt = now;
+    }
+
+    const transfer: UsdtTransferRecord = {
+      id: `utx_${crypto.randomBytes(6).toString('hex')}`,
+      type: 'match_refund',
+      chain: activeChain,
+      networkLabel: meta.networkLabel,
+      currency: 'USDT',
+      amountUsdt: feeUsdt,
+      fromOwnerId: adminWallet.ownerId,
+      fromUsername: adminWallet.ownerUsername,
+      fromAddress: adminWallet.address,
+      toOwnerId: playerWallet.ownerId,
+      toUsername: playerWallet.ownerUsername,
+      toAddress: playerWallet.address,
+      txHash: `usdt_tour_refund_${tournament.id}_${crypto.randomBytes(8).toString('hex')}`,
+      note: `${reason} (${tournament.title})`,
+      status: 'completed',
+      createdAt: now,
+      reviewedBy: 'tournament_escrow',
+      reviewedAt: now,
+    };
+    this.usdtTransfers.unshift(transfer);
+    if (this.usdtTransfers.length > 500) this.usdtTransfers.length = 500;
+
+    return { refunded: true, amountUsdt: feeUsdt, transfer };
+  }
+
+  refundAllTournamentEntries(
+    tournament: Tournament,
+    reason = 'Tournament cancelled before completion'
+  ): { userId: string; amountUsdt: number; transfer: UsdtTransferRecord }[] {
+    if (!tournament.entryFeeUsdt || tournament.entryFeeUsdt <= 0 || tournament.escrowSettled) return [];
+    const uids = [...(tournament.paidEntryUserIds || [])];
+    const results: { userId: string; amountUsdt: number; transfer: UsdtTransferRecord }[] = [];
+    for (const uid of uids) {
+      const r = this.refundTournamentEntryFee(tournament, uid, reason);
+      if (r.refunded && r.transfer) {
+        results.push({ userId: uid, amountUsdt: r.amountUsdt, transfer: r.transfer });
+      }
+    }
+    tournament.escrowSettled = true;
+    return results;
+  }
+
+  settleTournamentPrizePool(
+    tournament: Tournament,
+    championUserId: string
+  ): {
+    settled: boolean;
+    championUserId: string;
+    totalPoolUsdt: number;
+    prizeUsdt: number;
+    platformFeeUsdt: number;
+    winnerSharePct: number;
+    transfer?: UsdtTransferRecord;
+  } {
+    const feeUsdt = roundUsdt(Number(tournament.entryFeeUsdt || 0));
+    const totalPoolUsdt = roundUsdt(
+      tournament.escrowPoolUsdt || (tournament.paidEntryUserIds?.length || 0) * feeUsdt
+    );
+    if (feeUsdt <= 0 || totalPoolUsdt <= 0 || tournament.escrowSettled) {
+      return {
+        settled: false,
+        championUserId,
+        totalPoolUsdt: 0,
+        prizeUsdt: 0,
+        platformFeeUsdt: 0,
+        winnerSharePct: 0,
+      };
+    }
+
+    tournament.escrowSettled = true;
+    const isAdminTeamChamp = this.isAdminTeamMember(championUserId);
+    const winnerSharePct = isAdminTeamChamp
+      ? Math.max(0, Math.min(100, this.paymentSettings.tournamentAdminTeamWinnerPct ?? 90))
+      : Math.max(0, Math.min(100, this.paymentSettings.tournamentWinnerPct ?? 90));
+    const prizeUsdt = this.computeWinnerShareAmount(totalPoolUsdt, winnerSharePct);
+    const platformFeeUsdt = Math.max(0, roundUsdt(totalPoolUsdt - prizeUsdt));
+
+    if (prizeUsdt <= 0) {
+      return {
+        settled: true,
+        championUserId,
+        totalPoolUsdt,
+        prizeUsdt: 0,
+        platformFeeUsdt,
+        winnerSharePct,
+      };
+    }
+
+    const adminWallet = this.getAdminTreasuryWallet();
+    const champWallet = this.getOrCreateUsdtWallet(championUserId);
+    const activeChain = this.paymentSettings.activeChain;
+    const meta = getChainMeta(activeChain);
+    const now = Date.now();
+
+    if (champWallet.ownerId !== adminWallet.ownerId) {
+      adminWallet.balanceUsdt = Math.max(0, roundUsdt(adminWallet.balanceUsdt - prizeUsdt));
+      adminWallet.totalSentUsdt = roundUsdt(adminWallet.totalSentUsdt + prizeUsdt);
+      adminWallet.updatedAt = now;
+
+      champWallet.balanceUsdt = roundUsdt(champWallet.balanceUsdt + prizeUsdt);
+      champWallet.totalReceivedUsdt = roundUsdt(champWallet.totalReceivedUsdt + prizeUsdt);
+      champWallet.updatedAt = now;
+    }
+
+    const transfer: UsdtTransferRecord = {
+      id: `utx_${crypto.randomBytes(6).toString('hex')}`,
+      type: 'match_prize',
+      chain: activeChain,
+      networkLabel: meta.networkLabel,
+      currency: 'USDT',
+      amountUsdt: prizeUsdt,
+      fromOwnerId: adminWallet.ownerId,
+      fromUsername: adminWallet.ownerUsername,
+      fromAddress: adminWallet.address,
+      toOwnerId: champWallet.ownerId,
+      toUsername: champWallet.ownerUsername,
+      toAddress: champWallet.address,
+      txHash: `usdt_tour_prize_${tournament.id}_${crypto.randomBytes(8).toString('hex')}`,
+      note: `Tournament Champion Payout (${winnerSharePct}%${isAdminTeamChamp ? ' Admin Team split' : ''}) for ${tournament.title}`,
+      status: 'completed',
+      createdAt: now,
+      reviewedBy: 'tournament_escrow',
+      reviewedAt: now,
+    };
+    this.usdtTransfers.unshift(transfer);
+    if (this.usdtTransfers.length > 500) this.usdtTransfers.length = 500;
+
+    return {
+      settled: true,
+      championUserId,
+      totalPoolUsdt,
+      prizeUsdt,
+      platformFeeUsdt,
+      winnerSharePct,
+      transfer,
     };
   }
 
@@ -1359,8 +1627,33 @@ class PlatformStore {
     const podSize = Math.max(2, playersPerMatch || 2);
     const pods: TournamentMatch[] = [];
     const stamp = Date.now();
-    for (let i = 0; i < playerIds.length; i += podSize) {
-      const chunk = playerIds.slice(i, i + podSize);
+    // Spread Admin Team members across distinct pods so two Admin Team members are not placed in the same pod
+    const orderedIds = [...playerIds];
+    const adminIndices: number[] = [];
+    orderedIds.forEach((uid, idx) => {
+      if (this.isAdminTeamMember(uid)) adminIndices.push(idx);
+    });
+    if (adminIndices.length >= 2) {
+      const nonAdmin = orderedIds.filter((uid) => !this.isAdminTeamMember(uid));
+      const adminOnly = orderedIds.filter((uid) => this.isAdminTeamMember(uid));
+      const podCount = Math.max(1, Math.ceil(orderedIds.length / podSize));
+      const buckets: string[][] = Array.from({ length: podCount }, () => []);
+      adminOnly.forEach((uid, i) => {
+        buckets[i % podCount].push(uid);
+      });
+      let cursor = 0;
+      for (const uid of nonAdmin) {
+        while (buckets[cursor].length >= podSize) {
+          cursor = (cursor + 1) % podCount;
+        }
+        buckets[cursor].push(uid);
+        cursor = (cursor + 1) % podCount;
+      }
+      orderedIds.splice(0, orderedIds.length, ...buckets.flat());
+    }
+
+    for (let i = 0; i < orderedIds.length; i += podSize) {
+      const chunk = orderedIds.slice(i, i + podSize);
       const podIndex = Math.floor(i / podSize) + 1;
       const isBye = chunk.length === 1;
       pods.push({
@@ -1619,7 +1912,13 @@ class PlatformStore {
     tournamentId: string,
     matchId: string,
     winnerId: string
-  ): { ok: boolean; error?: string; tournament?: Tournament; champion?: UserProfile | null } {
+  ): {
+    ok: boolean;
+    error?: string;
+    tournament?: Tournament;
+    champion?: UserProfile | null;
+    usdtSettlement?: ReturnType<PlatformStore['settleTournamentPrizePool']>;
+  } {
     const t = this.tournaments.get(tournamentId);
     if (!t) return { ok: false, error: 'Tournament not found' };
     const match = t.matches.find((m) => m.id === matchId);
@@ -1644,6 +1943,7 @@ class PlatformStore {
     }
 
     let champion: UserProfile | null = null;
+    let usdtSettlement: ReturnType<PlatformStore['settleTournamentPrizePool']> | undefined;
     const currentRound = match.round;
     const roundMatches = t.matches.filter((m) => m.round === currentRound);
     if (roundMatches.every((m) => m.status === 'completed')) {
@@ -1660,6 +1960,7 @@ class PlatformStore {
           champ.level = Math.max(1, Math.floor(champ.xp / 250) + 1);
           champion = champ;
         }
+        usdtSettlement = this.settleTournamentPrizePool(t, winners[0]);
       } else if (winners.length > 1) {
         const podSize = t.playersPerMatch || (t.gameId === 'ludo' ? 4 : 2);
         const nextRound = currentRound + 1;
@@ -1669,7 +1970,7 @@ class PlatformStore {
       }
     }
 
-    return { ok: true, tournament: t, champion };
+    return { ok: true, tournament: t, champion, usdtSettlement };
   }
 
   batchAdvanceTournamentRound(
@@ -1681,6 +1982,7 @@ class PlatformStore {
     nextRoundPods: number;
     tournament?: Tournament;
     champion?: UserProfile | null;
+    usdtSettlement?: ReturnType<PlatformStore['settleTournamentPrizePool']>;
   } {
     const t = this.tournaments.get(tournamentId);
     if (!t) {
@@ -1740,6 +2042,7 @@ class PlatformStore {
     }
 
     let champion: UserProfile | null = null;
+    let usdtSettlement: ReturnType<PlatformStore['settleTournamentPrizePool']> | undefined;
     let nextRoundPods = 0;
     if (winners.length === 1) {
       t.status = 'COMPLETED';
@@ -1753,6 +2056,7 @@ class PlatformStore {
         champ.level = Math.max(1, Math.floor(champ.xp / 250) + 1);
         champion = champ;
       }
+      usdtSettlement = this.settleTournamentPrizePool(t, winners[0]);
     } else if (winners.length > 1) {
       const podSize = t.playersPerMatch || (t.gameId === 'ludo' ? 4 : 2);
       const nextRound = activeRound + 1;
@@ -1768,6 +2072,7 @@ class PlatformStore {
       nextRoundPods,
       tournament: t,
       champion,
+      usdtSettlement,
     };
   }
 
@@ -1842,6 +2147,34 @@ class PlatformStore {
             : null,
         };
       });
+  }
+
+  isAdminTeamMember(userOrId: string | UserProfile | null | undefined): boolean {
+    if (!userOrId) return false;
+    const user = typeof userOrId === 'string' ? this.users.get(userOrId) : userOrId;
+    if (!user) {
+      const targetId = typeof userOrId === 'string' ? userOrId.trim().toLowerCase() : '';
+      if (!targetId) return false;
+      for (const member of this.adminTeam.values()) {
+        if (member.userId && member.userId.trim().toLowerCase() === targetId) {
+          return true;
+        }
+      }
+      return false;
+    }
+    for (const member of this.adminTeam.values()) {
+      if (this.matchesAdminTeamMember(user, member)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getAdminTeamParticipantConflict(participantUserIds: string[], candidateUserId: string): boolean {
+    if (!this.isAdminTeamMember(candidateUserId)) return false;
+    return participantUserIds.some(
+      (uid) => uid && uid !== candidateUserId && !uid.startsWith('bot_') && this.isAdminTeamMember(uid)
+    );
   }
 
   isUserNeverLoseProtected(userOrId: string | UserProfile | null | undefined): boolean {
@@ -2150,6 +2483,33 @@ class PlatformStore {
 
     return { familyGroupId, members, pendingInvites };
   }
+
+  areUsersFamilyConnected(userAId: string, userBId: string): boolean {
+    if (!userAId || !userBId) return false;
+    if (userAId === userBId) return true;
+    const direct = this.familyMembers.some(
+      (m) =>
+        m.status !== 'pending' &&
+        ((m.ownerUserId === userAId && m.memberUserId === userBId) ||
+          (m.ownerUserId === userBId && m.memberUserId === userAId))
+    );
+    if (direct) return true;
+    const gidA = this.users.get(userAId)?.familyGroupId;
+    const gidB = this.users.get(userBId)?.familyGroupId;
+    if (gidA && gidB && gidA === gidB) return true;
+    return false;
+  }
+
+  isUserFamilyMemberOfRoom(
+    room: Pick<GameRoom, 'hostId' | 'participants'>,
+    userId: string
+  ): boolean {
+    if (!userId) return false;
+    if (this.areUsersFamilyConnected(room.hostId, userId)) return true;
+    return room.participants.some(
+      (p) => !p.isBot && this.areUsersFamilyConnected(p.userId, userId)
+    );
+  }
 }
 
 export const store = new PlatformStore();
@@ -2182,6 +2542,7 @@ export function canUserSeeRoom(
   if (r.isPublic) return true;
   if (user?.role === 'admin') return true;
   if (user && (r.hostId === user.id || r.participants.some((p) => p.userId === user.id))) return true;
+  if (user && !user.isGuest && store.isUserFamilyMemberOfRoom(r, user.id)) return true;
   if (r.tournamentId && privateCode) {
     const t = store.tournaments.get(r.tournamentId);
     if (t?.privateCode && t.privateCode === privateCode) return true;

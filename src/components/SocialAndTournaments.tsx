@@ -469,7 +469,7 @@ interface TournamentsAndRankProps {
   games: GameDefinition[];
   currentUser: UserProfile | null;
   token?: string | null;
-  onJoinTournament: (id: string, acceptedTerms: boolean) => void;
+  onJoinTournament: (id: string, acceptedTerms: boolean, walletPassword?: string) => void;
   onWatchLiveMatch: (roomId: string, privateCode?: string) => void;
   onEnterMyMatch?: (tournamentId: string) => void;
   onUnlockPrivateTournament: (privateCode: string) => void;
@@ -492,6 +492,8 @@ export const TournamentsAndLeaderboardsView: React.FC<TournamentsAndRankProps> =
   const [history, setHistory] = useState<MatchHistoryRecord[]>([]);
   const [termsTournament, setTermsTournament] = useState<Tournament | null>(null);
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [tourWalletPassword, setTourWalletPassword] = useState('');
+  const [showTourWalletPwd, setShowTourWalletPwd] = useState(false);
   const [privateCodeInput, setPrivateCodeInput] = useState('');
 
   useEffect(() => {
@@ -567,6 +569,9 @@ export const TournamentsAndLeaderboardsView: React.FC<TournamentsAndRankProps> =
                     <span>
                       {t.gameTitle} · {podSize}P/Match (1 Winner) ·{' '}
                       {t.entryType === 'premium' ? 'Hive Pro Pass' : 'Open Entry'}
+                      {t.entryFeeUsdt && t.entryFeeUsdt > 0
+                        ? ` · ${t.entryFeeUsdt.toFixed(2)} USDT Entry`
+                        : ''}
                     </span>
                     <div className="flex items-center gap-2">
                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-400">
@@ -597,6 +602,11 @@ export const TournamentsAndLeaderboardsView: React.FC<TournamentsAndRankProps> =
                     <div className="font-mono font-bold text-amber-400 mt-0.5">
                       {t.prizeCoins.toLocaleString()} Coins
                     </div>
+                    {t.entryFeeUsdt && t.entryFeeUsdt > 0 && (
+                      <div className="font-mono text-[11px] text-emerald-400 mt-0.5">
+                        Pool: {(t.escrowPoolUsdt || 0).toFixed(2)} USDT
+                      </div>
+                    )}
                   </div>
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">Format &amp; Round</div>
@@ -684,11 +694,15 @@ export const TournamentsAndLeaderboardsView: React.FC<TournamentsAndRankProps> =
                                 return;
                               }
                               setTermsAccepted(false);
+                              setTourWalletPassword('');
+                              setShowTourWalletPwd(false);
                               setTermsTournament(t);
                             }}
                             className="min-h-[42px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
                           >
-                            Apply to Enter
+                            {t.entryFeeUsdt && t.entryFeeUsdt > 0
+                              ? `Enter (${t.entryFeeUsdt.toFixed(2)} USDT)`
+                              : 'Apply to Enter'}
                           </button>
                         )}
                       </>
@@ -712,6 +726,37 @@ export const TournamentsAndLeaderboardsView: React.FC<TournamentsAndRankProps> =
               Review and accept the official tournament terms before submitting your entry for admin approval.
             </p>
 
+            {termsTournament.entryFeeUsdt && termsTournament.entryFeeUsdt > 0 && (
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-400/30 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between font-semibold text-emerald-300">
+                  <span>Tournament USDT Entry Fee</span>
+                  <span className="font-mono text-sm">
+                    {termsTournament.entryFeeUsdt.toFixed(2)} USDT
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300">
+                  Held in tournament escrow and refunded automatically if declined or cancelled. Enter your Wallet Password if you have one set.
+                </p>
+                <div className="relative">
+                  <input
+                    type={showTourWalletPwd ? 'text' : 'password'}
+                    value={tourWalletPassword}
+                    onChange={(e) => setTourWalletPassword(e.target.value)}
+                    placeholder="Wallet Password (if configured)"
+                    className="w-full px-3 py-2 pr-9 rounded-xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/15 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowTourWalletPwd((v) => !v)}
+                    aria-label={showTourWalletPwd ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    {showTourWalletPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="p-4 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs text-slate-700 dark:text-slate-200 leading-relaxed max-h-48 overflow-y-auto whitespace-pre-line">
               {termsTournament.termsAndConditions}
             </div>
@@ -731,7 +776,10 @@ export const TournamentsAndLeaderboardsView: React.FC<TournamentsAndRankProps> =
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setTermsTournament(null)}
+                onClick={() => {
+                  setTermsTournament(null);
+                  setTourWalletPassword('');
+                }}
                 className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-300 cursor-pointer"
               >
                 Cancel
@@ -740,8 +788,13 @@ export const TournamentsAndLeaderboardsView: React.FC<TournamentsAndRankProps> =
                 type="button"
                 disabled={!termsAccepted}
                 onClick={() => {
-                  onJoinTournament(termsTournament.id, true);
+                  onJoinTournament(
+                    termsTournament.id,
+                    true,
+                    tourWalletPassword.trim() ? tourWalletPassword.trim() : undefined
+                  );
                   setTermsTournament(null);
+                  setTourWalletPassword('');
                 }}
                 className={`px-5 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
                   termsAccepted
@@ -749,7 +802,9 @@ export const TournamentsAndLeaderboardsView: React.FC<TournamentsAndRankProps> =
                     : 'bg-slate-200 dark:bg-white/10 text-slate-500 cursor-not-allowed'
                 }`}
               >
-                Submit Registration
+                {termsTournament.entryFeeUsdt && termsTournament.entryFeeUsdt > 0
+                  ? `Pay ${termsTournament.entryFeeUsdt.toFixed(2)} USDT & Submit`
+                  : 'Submit Registration'}
               </button>
             </div>
           </div>

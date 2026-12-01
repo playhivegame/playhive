@@ -14,6 +14,30 @@ declare global {
 
 const INSTALLED_STORAGE_KEY = 'playhive_pwa_installed';
 
+function safeStorageGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors on restricted WebViews
+  }
+}
+
+function safeStorageRemove(key: string) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function checkIsStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -44,10 +68,10 @@ export function usePWAInstall() {
     if (checkIsStandalone()) return true;
     // If browser already handed us a native prompt, app is definitely not currently installed
     if (window.__playhiveDeferredPrompt) {
-      window.localStorage.removeItem(INSTALLED_STORAGE_KEY);
+      safeStorageRemove(INSTALLED_STORAGE_KEY);
       return false;
     }
-    return window.localStorage.getItem(INSTALLED_STORAGE_KEY) === 'true';
+    return safeStorageGet(INSTALLED_STORAGE_KEY) === 'true';
   });
   const [isIOS, setIsIOS] = useState(false);
   const [isAndroid, setIsAndroid] = useState(false);
@@ -55,7 +79,7 @@ export function usePWAInstall() {
 
   useEffect(() => {
     if (checkIsStandalone()) {
-      window.localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+      safeStorageSet(INSTALLED_STORAGE_KEY, 'true');
       setIsInstalled(true);
     }
 
@@ -69,7 +93,7 @@ export function usePWAInstall() {
     }
 
     if (window.__playhiveDeferredPrompt) {
-      window.localStorage.removeItem(INSTALLED_STORAGE_KEY);
+      safeStorageRemove(INSTALLED_STORAGE_KEY);
       setIsInstalled(false);
       setDeferredPrompt(window.__playhiveDeferredPrompt);
     }
@@ -78,14 +102,14 @@ export function usePWAInstall() {
       e.preventDefault();
       const promptEvent = e as BeforeInstallPromptEvent;
       window.__playhiveDeferredPrompt = promptEvent;
-      window.localStorage.removeItem(INSTALLED_STORAGE_KEY);
+      safeStorageRemove(INSTALLED_STORAGE_KEY);
       setIsInstalled(false);
       setDeferredPrompt(promptEvent);
     };
 
     const handleEarlyPromptReady = () => {
       if (window.__playhiveDeferredPrompt) {
-        window.localStorage.removeItem(INSTALLED_STORAGE_KEY);
+        safeStorageRemove(INSTALLED_STORAGE_KEY);
         setIsInstalled(false);
         setDeferredPrompt(window.__playhiveDeferredPrompt);
       }
@@ -94,7 +118,7 @@ export function usePWAInstall() {
     const handleAppInstalled = () => {
       window.__playhivePWAInstalled = true;
       window.__playhiveDeferredPrompt = null;
-      window.localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+      safeStorageSet(INSTALLED_STORAGE_KEY, 'true');
       setIsInstalled(true);
       setDeferredPrompt(null);
     };
@@ -121,7 +145,7 @@ export function usePWAInstall() {
         if (outcome === 'accepted') {
           window.__playhivePWAInstalled = true;
           window.__playhiveDeferredPrompt = null;
-          window.localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+          safeStorageSet(INSTALLED_STORAGE_KEY, 'true');
           setIsInstalled(true);
           setDeferredPrompt(null);
           return 'accepted';
@@ -137,7 +161,7 @@ export function usePWAInstall() {
   };
 
   const markInstalled = () => {
-    window.localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+    safeStorageSet(INSTALLED_STORAGE_KEY, 'true');
     setIsInstalled(true);
   };
 

@@ -14,10 +14,14 @@ import type {
   TicTacToeState,
 } from '../src/types/platform.ts';
 import {
+  addPlayerToStartedLudoState,
+  addPlayerToStartedSnakeState,
+  addPlayerToStartedTicTacToeState,
   applyTicTacToeMove,
   createLudoState,
   createSnakeArenaState,
   createTicTacToeState,
+  getNextActiveLudoTurnIndex,
   moveLudoPawn,
   pickLudoBotAction,
   pickSnakeBotDirection,
@@ -453,6 +457,50 @@ function initializeGameStateForRoom(room: GameRoom) {
   }
 }
 
+function getActiveLudoCandidateUserIds(room: GameRoom): Set<string> {
+  return new Set(
+    room.participants.filter((p) => p.isBot || p.connected).map((p) => p.userId)
+  );
+}
+
+function advanceTurnPastDisconnectedPlayers(room: GameRoom) {
+  if (room.lifecycle !== 'GAME_STARTED' || room.paused || !room.gameState) return;
+  const hasAnyActive = room.participants.some((p) => p.isBot || p.connected);
+  if (!hasAnyActive) return;
+
+  if (room.gameId === 'ludo') {
+    const state = room.gameState as LudoState;
+    if (state.winnerUserId || state.playerOrder.length === 0) return;
+    for (let step = 0; step < state.playerOrder.length; step++) {
+      const curUid = state.playerOrder[state.currentTurnIndex];
+      const curParticipant = room.participants.find((p) => p.userId === curUid);
+      const isFinished =
+        state.playMode !== 'team' &&
+        ((state.finishedOrder || []).includes(curUid) ||
+          (state.pawns[curUid] || []).every((p) => p.progress === 56));
+      if (curParticipant && (curParticipant.isBot || curParticipant.connected) && !isFinished) {
+        break;
+      }
+      const nextIdx =
+        state.playMode === 'team'
+          ? (state.currentTurnIndex + 1) % state.playerOrder.length
+          : getNextActiveLudoTurnIndex(
+              state.playerOrder,
+              state.pawns,
+              state.finishedOrder || [],
+              state.currentTurnIndex
+            );
+      if (nextIdx === state.currentTurnIndex) break;
+      state.hasRolled = false;
+      state.diceValue = null;
+      state.consecutiveSixes = 0;
+      state.currentTurnIndex = nextIdx;
+      state.lastEvent = `${curParticipant?.username || 'Player'} is away — turn passed.`;
+      state.lastEventType = 'info';
+    }
+  }
+}
+
 export function finalizeRoomMatch(room: GameRoom, winnerIds: string[], scoresByUser?: Record<string, number>) {
   if (room.lifecycle === 'GAME_COMPLETED' || room.lifecycle === 'RESULTS_AND_REWARDS') return;
 
@@ -607,15 +655,23 @@ export function finalizeRoomMatch(room: GameRoom, winnerIds: string[], scoresByU
       effectiveWinnerIds[0]
     );
     if (resolved.ok) {
+      if (resolved.usdtSettlement?.settled && resolved.usdtSettlement.prizeUsdt > 0) {
+        emitWsWalletUpdate(resolved.usdtSettlement.championUserId);
+        emitWsWalletUpdate(ADMIN_TREASURY_ID);
+      }
       if (resolved.champion) {
         broadcastToUser(resolved.champion.id, 'user:updated', store.serializeUserWithProtection(resolved.champion));
+        const usdtBonusText =
+          resolved.usdtSettlement?.settled && resolved.usdtSettlement.prizeUsdt > 0
+            ? ` + ${resolved.usdtSettlement.prizeUsdt.toFixed(2)} USDT`
+            : '';
         const champNotif = store.createNotification({
           audience: 'user',
           recipientUserId: resolved.champion.id,
           category: 'tournament',
           priority: 'important',
           title: `Tournament Champion: ${resolved.tournament?.title}!`,
-          message: `You won the championship and received +${resolved.tournament?.prizeCoins || 0} Coins & +${resolved.tournament?.prizeXp || 0} XP!`,
+          message: `You won the championship and received +${resolved.tournament?.prizeCoins || 0} Coins, +${resolved.tournament?.prizeXp || 0} XP${usdtBonusText}!`,
           targetView: 'tournaments',
         });
         broadcastToUser(resolved.champion.id, 'notification:new', { ...champNotif, isRead: false });
@@ -684,6 +740,7 @@ function scheduleBotTurnIfNeeded(room: GameRoom) {
         } else {
           const res = moveLudoPawn(latestState, currentPlayer.userId, action.pawnId, {
             protectedUserIds: protectedIds,
+            activeCandidateUserIds: getActiveLudoCandidateUserIds(latestRoom),
           });
           if (res.ok) {
             latestRoom.gameState = res.state;
@@ -691,6 +748,7 @@ function scheduleBotTurnIfNeeded(room: GameRoom) {
             if (res.finished && res.state.winnerUserId) {
               finalizeRoomMatch(latestRoom, getLudoWinnerIds(res.state), res.state.scores);
             } else {
+              advanceTurnPastDisconnectedPlayers(latestRoom);
               broadcastToRoom(latestRoom.id, 'room:state', latestRoom);
               scheduleBotTurnIfNeeded(latestRoom);
             }
@@ -747,16 +805,17 @@ export function attachWebSocketServer(httpServer: HttpServer) {
       user.lastActiveAt = connectedAt;
       if (user.onlineStatus === 'offline') user.onlineStatus = 'online';
 
-      // Check if user has a disconnected seat within grace period
+      // Check if user has an accidentally disconnected seat (did not explicitly click Leave)
       for (const room of store.rooms.values()) {
-        const seat = room.participants.find((p) => p.userId === user.id && !p.connected);
+        const seat = room.participants.find((p) => p.userId === user.id && !p.connected && !p.leftMidMatch);
         if (seat) {
           seat.connected = true;
           seat.disconnectedAt = null;
+          seat.leftMidMatch = false;
           meta.roomId = room.id;
           user.onlineStatus = room.lifecycle === 'GAME_STARTED' ? 'in_match' : 'in_lobby';
           room.viewerCount = getRoomViewerCount(room.id);
-          emitSystemRoomChat(room.id, `${user.username} reconnected before grace timeout.`);
+          emitSystemRoomChat(room.id, `${user.username} reconnected.`);
           send(ws, 'room:state', room);
           broadcastToRoom(room.id, 'room:state', room);
           break;
@@ -910,19 +969,44 @@ export function attachWebSocketServer(httpServer: HttpServer) {
           }
         }
 
-        // Re-join existing participant seat
+        // Re-join existing participant seat (even if they left mid-match earlier)
         const existing = room.participants.find((p) => p.userId === currentUser.id);
         if (existing) {
+          const wasAway = !existing.connected || existing.leftMidMatch;
           existing.connected = true;
           existing.disconnectedAt = null;
+          existing.leftMidMatch = false;
           meta.roomId = room.id;
+          meta.watchingRoomId = null;
           currentUser.onlineStatus = room.lifecycle === 'GAME_STARTED' ? 'in_match' : 'in_lobby';
+          if (wasAway) {
+            emitSystemRoomChat(room.id, `${currentUser.username} rejoined the match!`);
+          }
+          send(ws, 'room:state', room);
           broadcastToRoom(room.id, 'room:state', room);
+          broadcastRoomsSnapshot();
           return;
         }
 
+        const isPaid = Boolean(room.entryFeeUsdt && room.entryFeeUsdt > 0);
+        const isFamily = !currentUser.isGuest && store.isUserFamilyMemberOfRoom(room, currentUser.id);
+        const isApproved =
+          currentUser.id === room.hostId ||
+          currentUser.role === 'admin' ||
+          Boolean(room.approvedUserIds?.includes(currentUser.id));
+        const effectiveCap =
+          room.gameId === 'ludo' && !isPaid && (isFamily || isApproved)
+            ? Math.max(room.maxPlayers, 4)
+            : room.maxPlayers;
+        const hasOpenSeat = room.participants.length < effectiveCap;
+        const canJoinStartedAsPlayer =
+          !asSpectator &&
+          room.lifecycle === 'GAME_STARTED' &&
+          hasOpenSeat &&
+          (isFamily || isApproved);
+
         const existingSpec = room.spectators.find((s) => s.userId === currentUser.id);
-        if (existingSpec) {
+        if (existingSpec && !canJoinStartedAsPlayer) {
           existingSpec.connected = true;
           meta.roomId = room.id;
           send(ws, 'room:state', room);
@@ -930,13 +1014,23 @@ export function attachWebSocketServer(httpServer: HttpServer) {
         }
 
         const shouldSpectate =
-          asSpectator || room.lifecycle === 'GAME_STARTED' || room.participants.length >= room.maxPlayers;
+          asSpectator ||
+          (room.lifecycle === 'GAME_STARTED'
+            ? !canJoinStartedAsPlayer
+            : room.participants.length >= room.maxPlayers);
 
         if (!shouldSpectate && room.entryFeeUsdt && room.entryFeeUsdt > 0) {
-          const isApproved =
-            currentUser.id === room.hostId ||
-            currentUser.role === 'admin' ||
-            Boolean(room.approvedUserIds?.includes(currentUser.id));
+          if (
+            store.getAdminTeamParticipantConflict(
+              room.participants.map((p) => p.userId),
+              currentUser.id
+            )
+          ) {
+            send(ws, 'room:error', {
+              message: 'Two Admin Team members cannot play against each other in the same entry-fee match.',
+            });
+            return;
+          }
           if (!isApproved) {
             send(ws, 'room:error', {
               message: 'Request approval from the match host first before paying the entry fee and joining.',
@@ -951,6 +1045,50 @@ export function attachWebSocketServer(httpServer: HttpServer) {
           }
         }
 
+        const teamIdForSeat =
+          !shouldSpectate && room.gameId === 'ludo' && room.ludoPlayMode === 'team'
+            ? nextBalancedTeamId(room)
+            : undefined;
+
+        if (!shouldSpectate && room.lifecycle === 'GAME_STARTED') {
+          if (room.gameId === 'ludo' && room.gameState) {
+            const added = addPlayerToStartedLudoState(
+              room.gameState as LudoState,
+              currentUser.id,
+              teamIdForSeat
+            );
+            if (!added.ok) {
+              send(ws, 'room:error', { message: added.error || 'Could not join live Ludo board' });
+              return;
+            }
+            room.gameState = added.state;
+          } else if (room.gameId === 'snake-arena' && room.gameState) {
+            const added = addPlayerToStartedSnakeState(
+              room.gameState as SnakeArenaState,
+              currentUser.id,
+              currentUser.username
+            );
+            if (!added.ok) {
+              send(ws, 'room:error', { message: added.error || 'Could not join live Snake Arena' });
+              return;
+            }
+            room.gameState = added.state;
+          } else if (room.gameId === 'tictactoe' && room.gameState) {
+            const added = addPlayerToStartedTicTacToeState(
+              room.gameState as TicTacToeState,
+              currentUser.id
+            );
+            if (!added.ok) {
+              send(ws, 'room:error', { message: added.error || 'Could not join Tic Tac Toe board' });
+              return;
+            }
+            room.gameState = added.state;
+          }
+          if (room.participants.length + 1 > room.maxPlayers) {
+            room.maxPlayers = Math.min(effectiveCap, room.participants.length + 1);
+          }
+        }
+
         const participant: RoomParticipant = {
           userId: currentUser.id,
           username: currentUser.username,
@@ -958,16 +1096,14 @@ export function attachWebSocketServer(httpServer: HttpServer) {
           equippedFrame: currentUser.equippedFrame,
           platform: currentUser.platform,
           isHost: false,
-          isReady: false,
+          isReady: room.lifecycle === 'GAME_STARTED' ? true : false,
           isBot: false,
           isSpectator: shouldSpectate,
           connected: true,
           disconnectedAt: null,
+          leftMidMatch: false,
           seatIndex: shouldSpectate ? -1 : room.participants.length,
-          teamId:
-            !shouldSpectate && room.gameId === 'ludo' && room.ludoPlayMode === 'team'
-              ? nextBalancedTeamId(room)
-              : undefined,
+          teamId: teamIdForSeat,
           score: 0,
         };
 
@@ -977,15 +1113,24 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             send(ws, 'room:error', { message: 'Spectators are disabled for this game' });
             return;
           }
-          room.spectators.push(participant);
-          emitSystemRoomChat(room.id, `${currentUser.username} joined as Spectator.`);
+          if (!existingSpec) {
+            room.spectators.push(participant);
+            emitSystemRoomChat(room.id, `${currentUser.username} joined as Spectator.`);
+          }
         } else {
+          room.spectators = room.spectators.filter((s) => s.userId !== currentUser.id);
           room.participants.push(participant);
           updateLifecycleAfterRosterChange(room);
-          emitSystemRoomChat(room.id, `${currentUser.username} joined the room.`);
+          emitSystemRoomChat(
+            room.id,
+            room.lifecycle === 'GAME_STARTED'
+              ? `${currentUser.username} joined the live match!`
+              : `${currentUser.username} joined the room.`
+          );
         }
 
         meta.roomId = room.id;
+        meta.watchingRoomId = null;
         currentUser.onlineStatus = room.lifecycle === 'GAME_STARTED' ? 'in_match' : 'in_lobby';
         room.viewerCount = getRoomViewerCount(room.id);
         send(ws, 'match:comments_init', {
@@ -998,17 +1143,39 @@ export function attachWebSocketServer(httpServer: HttpServer) {
         const roomId = String(payload.roomId || meta.roomId || '');
         const room = store.rooms.get(roomId);
         if (!room) return;
-        room.participants = room.participants.filter((p) => p.userId !== currentUser.id);
-        room.spectators = room.spectators.filter((s) => s.userId !== currentUser.id);
         meta.roomId = null;
         if (meta.watchingRoomId === room.id) meta.watchingRoomId = null;
         currentUser.onlineStatus = 'online';
+
+        if (room.lifecycle === 'GAME_STARTED') {
+          const seat = room.participants.find((p) => p.userId === currentUser.id);
+          if (seat) {
+            seat.connected = false;
+            seat.disconnectedAt = Date.now();
+            seat.leftMidMatch = true;
+            migrateHostIfNeeded(room);
+            advanceTurnPastDisconnectedPlayers(room);
+            emitSystemRoomChat(
+              room.id,
+              `${currentUser.username} left the match — game continues (can rejoin before match ends).`
+            );
+            broadcastToRoom(room.id, 'room:state', room);
+            broadcastRoomsSnapshot();
+            scheduleBotTurnIfNeeded(room);
+          } else {
+            room.spectators = room.spectators.filter((s) => s.userId !== currentUser.id);
+            broadcastRoomViewers(room.id);
+          }
+          return;
+        }
+
+        room.participants = room.participants.filter((p) => p.userId !== currentUser.id);
+        room.spectators = room.spectators.filter((s) => s.userId !== currentUser.id);
 
         if (
           room.entryFeeUsdt &&
           room.entryFeeUsdt > 0 &&
           !room.escrowSettled &&
-          room.lifecycle !== 'GAME_STARTED' &&
           room.lifecycle !== 'GAME_COMPLETED' &&
           room.lifecycle !== 'RESULTS_AND_REWARDS'
         ) {
@@ -1256,12 +1423,14 @@ export function attachWebSocketServer(httpServer: HttpServer) {
               return;
             }
             room.gameState = res.state;
+            advanceTurnPastDisconnectedPlayers(room);
             broadcastToRoom(room.id, 'room:state', room);
             scheduleBotTurnIfNeeded(room);
           } else if (actionType === 'move') {
             const pawnId = Number(payload.pawnId);
             const res = moveLudoPawn(room.gameState as LudoState, currentUser.id, pawnId, {
               protectedUserIds: protectedIds,
+              activeCandidateUserIds: getActiveLudoCandidateUserIds(room),
             });
             if (!res.ok) {
               send(ws, 'game:error', { message: res.error });
@@ -1271,6 +1440,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             if (res.finished && res.state.winnerUserId) {
               finalizeRoomMatch(room, getLudoWinnerIds(res.state), res.state.scores);
             } else {
+              advanceTurnPastDisconnectedPlayers(room);
               broadcastToRoom(room.id, 'room:state', room);
               scheduleBotTurnIfNeeded(room);
             }
@@ -1368,10 +1538,14 @@ export function attachWebSocketServer(httpServer: HttpServer) {
               p.disconnectedAt = Date.now();
               emitSystemRoomChat(
                 room.id,
-                `${p.username} disconnected (${store.seoSettings.reconnectGraceSeconds}s reconnection grace period).`
+                room.lifecycle === 'GAME_STARTED'
+                  ? `${p.username} disconnected — match continues (seat saved until match ends).`
+                  : `${p.username} disconnected (${store.seoSettings.reconnectGraceSeconds}s reconnection grace period).`
               );
               migrateHostIfNeeded(room);
+              advanceTurnPastDisconnectedPlayers(room);
               broadcastToRoom(room.id, 'room:state', room);
+              scheduleBotTurnIfNeeded(room);
             } else {
               // Spectator disconnected
               room.spectators = room.spectators.filter((s) => s.userId !== meta.userId);
@@ -1432,32 +1606,45 @@ export function attachWebSocketServer(httpServer: HttpServer) {
     const graceMs = store.seoSettings.reconnectGraceSeconds * 1000;
 
     for (const room of Array.from(store.rooms.values())) {
-      // 1. Evict disconnected players past grace window
-      let changed = false;
-      room.participants = room.participants.filter((p) => {
-        if (!p.isBot && !p.connected && p.disconnectedAt && now - p.disconnectedAt > graceMs) {
-          changed = true;
-          emitSystemRoomChat(room.id, `${p.username} timed out after grace period.`);
-          return false;
-        }
-        return true;
-      });
+      // 1. Only evict disconnected players in pre-game lobbies (running matches NEVER stop or evict seats; players can rejoin until match ends)
+      if (
+        room.lifecycle !== 'GAME_STARTED' &&
+        room.lifecycle !== 'GAME_COMPLETED' &&
+        room.lifecycle !== 'RESULTS_AND_REWARDS'
+      ) {
+        let changed = false;
+        room.participants = room.participants.filter((p) => {
+          if (!p.isBot && !p.connected && p.disconnectedAt && now - p.disconnectedAt > graceMs) {
+            changed = true;
+            emitSystemRoomChat(room.id, `${p.username} timed out after grace period.`);
+            return false;
+          }
+          return true;
+        });
 
-      if (changed) {
-        const anyHumans = room.participants.some((p) => !p.isBot);
-        if (!anyHumans) {
-          closeRoomOnServer(room.id, 'All players disconnected');
-          continue;
+        if (changed) {
+          const anyHumans = room.participants.some((p) => !p.isBot);
+          if (!anyHumans) {
+            closeRoomOnServer(room.id, 'All players disconnected');
+            continue;
+          }
+          migrateHostIfNeeded(room);
+          updateLifecycleAfterRosterChange(room);
+          broadcastToRoom(room.id, 'room:state', room);
         }
-        migrateHostIfNeeded(room);
-        updateLifecycleAfterRosterChange(room);
-        broadcastToRoom(room.id, 'room:state', room);
       }
 
-      // 2. Expire stale waiting rooms or completed rooms after 15 mins
+      // 2. Expire stale waiting rooms, completed rooms after 15 mins, or truly abandoned started rooms after 60 mins with 0 connected humans
+      const anyConnectedHuman = room.participants.some((p) => !p.isBot && p.connected);
+      const abandonedStartedRoom =
+        room.lifecycle === 'GAME_STARTED' &&
+        !anyConnectedHuman &&
+        room.startedAt !== null &&
+        now - room.startedAt > 60 * 60 * 1000;
       if (
         (room.lifecycle !== 'GAME_STARTED' && now > room.expiresAt) ||
-        (room.completedAt && now - room.completedAt > 15 * 60 * 1000)
+        (room.completedAt && now - room.completedAt > 15 * 60 * 1000) ||
+        abandonedStartedRoom
       ) {
         closeRoomOnServer(room.id, 'Room expired due to inactivity');
       }

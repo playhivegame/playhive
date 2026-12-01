@@ -57,6 +57,7 @@ interface Props {
   onToast?: (msg: string) => void;
   onSendWs: (event: string, payload?: Record<string, unknown>) => void;
   onSendComment: (text: string, authorName?: string, replyToId?: string) => void;
+  onRequestLateJoin?: (roomId: string) => Promise<boolean> | void;
   onLeaveRoom: () => void;
 }
 
@@ -87,6 +88,7 @@ export const RoomWorkspace: React.FC<Props> = ({
   onToast,
   onSendWs,
   onSendComment,
+  onRequestLateJoin,
   onLeaveRoom,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -146,7 +148,9 @@ export const RoomWorkspace: React.FC<Props> = ({
       }
       onToast?.(
         decision === 'approved'
-          ? 'Player approved! They can now pay the USDT entry fee and join.'
+          ? isPaidRoom
+            ? 'Player approved! They can now pay the USDT entry fee and join.'
+            : 'Player approved to join the live match!'
           : 'Join request declined.'
       );
     } finally {
@@ -199,11 +203,37 @@ export const RoomWorkspace: React.FC<Props> = ({
   const myParticipant = currentUser
     ? room.participants.find((p) => p.userId === currentUser.id)
     : undefined;
-  const isSpectator = !myParticipant;
+  const isSpectator = !myParticipant || Boolean(myParticipant.leftMidMatch);
   const isHost = Boolean(currentUser && room.hostId === currentUser.id);
   const isAdmin = currentUser?.role === 'admin';
   const commentsDisabledForVisitor =
     room.tournamentVisibility === 'global' && isSpectator && !isAdmin;
+  const pendingJoinRequests = (room.joinRequests || []).filter((r) => r.status === 'pending');
+  const effectiveBoardCap =
+    room.gameId === 'ludo' && !isPaidRoom ? Math.max(room.maxPlayers, 4) : room.maxPlayers;
+  const hasOpenLateSeat =
+    room.lifecycle === 'GAME_STARTED' && room.participants.length < effectiveBoardCap;
+  const myLateJoinRequest = currentUser
+    ? (room.joinRequests || []).find((jr) => jr.userId === currentUser.id)
+    : undefined;
+  const isAcceptedFamily = Boolean(
+    currentUser &&
+      !currentUser.isGuest &&
+      familyMembers.some(
+        (m) =>
+          m.isRegistered &&
+          m.memberUserId &&
+          (!m.status || m.status === 'accepted') &&
+          room.participants.some((p) => p.userId === m.memberUserId)
+      )
+  );
+  const canLateJoinDirect = Boolean(
+    currentUser &&
+      hasOpenLateSeat &&
+      (isHostOrAdmin ||
+        room.approvedUserIds?.includes(currentUser.id) ||
+        (!isPaidRoom && isAcceptedFamily))
+  );
   const requiredPlayers =
     room.gameId === 'ludo' && room.ludoPlayMode === 'team' ? 4 : game?.minPlayers || 2;
   const canStart =
@@ -444,7 +474,7 @@ export const RoomWorkspace: React.FC<Props> = ({
         <div
           className={
             isLudoMaximized && room.gameId === 'ludo' && room.lifecycle === 'GAME_STARTED'
-              ? 'fixed inset-0 z-50 w-screen h-[100dvh] overflow-y-auto bg-white dark:bg-[#0D1A38] p-3 sm:p-6 flex flex-col items-center justify-center'
+              ? 'fixed inset-0 z-[80] w-screen h-[100dvh] overflow-y-auto bg-white dark:bg-[#0D1A38] px-3 sm:px-6 pt-[env(safe-area-inset-top)] pb-[calc(1rem+env(safe-area-inset-bottom))] flex flex-col items-center justify-start'
               : isOfflineRoom && room.lifecycle === 'GAME_STARTED'
               ? 'lg:col-span-12 w-full max-w-2xl mx-auto rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-3 sm:p-6 flex flex-col items-center justify-center'
               : 'lg:col-span-8 rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-4 sm:p-6'
@@ -453,7 +483,13 @@ export const RoomWorkspace: React.FC<Props> = ({
           {((room.gameId === 'ludo' && room.lifecycle === 'GAME_STARTED') ||
             (Boolean(room.entryFeeUsdt && room.entryFeeUsdt > 0) &&
               room.lifecycle === 'GAME_STARTED')) && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div
+              className={
+                isLudoMaximized && room.gameId === 'ludo'
+                  ? 'sticky top-0 z-30 w-full max-w-3xl px-3 sm:px-4 py-2.5 mb-3 bg-white/95 dark:bg-[#0D1A38]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2.5'
+                  : 'mb-3 w-full flex flex-wrap items-center justify-between gap-2.5'
+              }
+            >
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-400/25 text-sky-400">
                   <Eye className="w-3.5 h-3.5" />
@@ -483,7 +519,7 @@ export const RoomWorkspace: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setIsLudoMaximized((v) => !v)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 hover:border-amber-400 text-slate-800 dark:text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 hover:border-amber-400 text-slate-800 dark:text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ml-auto"
                   aria-label={isLudoMaximized ? 'Minimize Ludo board' : 'Maximize Ludo board'}
                 >
                   {isLudoMaximized ? (
@@ -502,17 +538,104 @@ export const RoomWorkspace: React.FC<Props> = ({
             </div>
           )}
 
+          {/* Host Live-Match Late-Join Requests Banner (Free & Paid) */}
+          {room.lifecycle === 'GAME_STARTED' && isHostOrAdmin && pendingJoinRequests.length > 0 && (
+            <div className="mb-3 w-full p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-amber-400">
+                <span>
+                  Live Join Requests ({pendingJoinRequests.length}) · Seats {room.participants.length}/
+                  {effectiveBoardCap}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {pendingJoinRequests.map((jr) => (
+                  <div
+                    key={jr.id}
+                    className="p-2 rounded-lg bg-white dark:bg-[#13244A] border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AvatarBadge
+                        avatarId={jr.avatarId}
+                        frameId={jr.equippedFrame}
+                        username={jr.username}
+                        size="sm"
+                      />
+                      <span className="font-semibold text-slate-900 dark:text-white truncate">
+                        {jr.username} wants to join the live board
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={proActionBusyId === jr.userId}
+                        onClick={() => handleRespondJoinRequest(jr.userId, 'approved')}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        disabled={proActionBusyId === jr.userId}
+                        onClick={() => handleRespondJoinRequest(jr.userId, 'rejected')}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-bold text-[11px] cursor-pointer"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {isSpectator && (
-            <div className="mb-4 px-3.5 py-2 rounded-xl bg-sky-500/10 border border-sky-400/30 text-sky-300 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+            <div className="mb-4 w-full px-3.5 py-2.5 rounded-xl bg-sky-500/10 border border-sky-400/30 text-sky-300 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-2">
-                <Eye className="w-4 h-4" />
+                <Eye className="w-4 h-4 shrink-0" />
                 Live Spectator Mode — Watching real-time match ({viewerCount} watching)
               </span>
-              {room.tournamentVisibility === 'global' && (
-                <span className="inline-flex items-center gap-1 text-amber-300">
-                  <Lock className="w-3.5 h-3.5" /> Global Tournament (View-Only)
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {myParticipant?.leftMidMatch && currentUser && (
+                  <button
+                    type="button"
+                    onClick={() => onSendWs('room:join', { roomIdOrCode: room.id, spectator: false })}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+                  >
+                    Rejoin My Seat
+                  </button>
+                )}
+                {!myParticipant &&
+                  !isOfflineRoom &&
+                  hasOpenLateSeat &&
+                  room.tournamentVisibility !== 'global' &&
+                  currentUser &&
+                  (canLateJoinDirect && !(isPaidRoom && !room.paidEntryUserIds?.includes(currentUser.id)) ? (
+                    <button
+                      type="button"
+                      onClick={() => onSendWs('room:join', { roomIdOrCode: room.id, spectator: false })}
+                      className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                    >
+                      {isAcceptedFamily ? 'Family Quick-Join Live Board' : 'Join Live Match'}
+                    </button>
+                  ) : myLateJoinRequest?.status === 'pending' ? (
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/30 text-amber-300 text-[11px]">
+                      Host Approval Pending...
+                    </span>
+                  ) : onRequestLateJoin ? (
+                    <button
+                      type="button"
+                      onClick={() => onRequestLateJoin(room.id)}
+                      className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+                    >
+                      Ask Host to Join ({room.participants.length}/{effectiveBoardCap})
+                    </button>
+                  ) : null)}
+                {room.tournamentVisibility === 'global' && (
+                  <span className="inline-flex items-center gap-1 text-amber-300">
+                    <Lock className="w-3.5 h-3.5" /> Global Tournament (View-Only)
+                  </span>
+                )}
+              </div>
             </div>
           )}
 
@@ -766,7 +889,15 @@ export const RoomWorkspace: React.FC<Props> = ({
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
                             {p.teamId ? `Team ${p.teamId} · ` : ''}
-                            {p.isBot ? 'Hive Bot' : `${p.platform.toUpperCase()} · ${p.connected ? 'Connected' : 'Reconnecting'}`}
+                            {p.isBot
+                              ? 'Hive Bot'
+                              : `${p.platform.toUpperCase()} · ${
+                                  p.connected
+                                    ? 'Connected'
+                                    : p.leftMidMatch
+                                    ? 'Away · Can Rejoin'
+                                    : 'Reconnecting'
+                                }`}
                           </div>
                         </div>
                       </div>
@@ -984,7 +1115,9 @@ export const RoomWorkspace: React.FC<Props> = ({
                     </span>
                     {p.isHost && <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
                     {!p.connected && !p.isBot && (
-                      <span className="text-[11px] text-amber-400">(Grace Period)</span>
+                      <span className="text-[11px] text-amber-400">
+                        {p.leftMidMatch ? '(Away · Can Rejoin)' : '(Reconnecting)'}
+                      </span>
                     )}
                   </div>
                   <span className="font-mono text-slate-500 dark:text-slate-400">{p.score} pts</span>

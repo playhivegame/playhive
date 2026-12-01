@@ -262,4 +262,166 @@ describe('Admin Team Never-Lose protection', () => {
     expect(bobAfter.members.map((m) => m.name)).toContain('AliceFam');
     expect(aliceAfter.members.map((m) => m.name)).toContain('BobFam');
   });
+
+  it('prevents two Admin Team members from entering the same entry-fee match or tournament', () => {
+    const teamA = makeTestUser({ id: 'usr_at_excl_a', username: 'TeamAlpha', email: 'ta@test.dev' });
+    const teamB = makeTestUser({ id: 'usr_at_excl_b', username: 'TeamBravo', email: 'tb@test.dev' });
+    const regular = makeTestUser({ id: 'usr_reg_excl', username: 'RegularBee', email: 'reg@test.dev' });
+    store.users.set(teamA.id, teamA);
+    store.users.set(teamB.id, teamB);
+    store.users.set(regular.id, regular);
+    createdUserIds.push(teamA.id, teamB.id, regular.id);
+
+    const mA: AdminTeamMember = {
+      id: 'team_excl_a',
+      userId: teamA.id,
+      neverLose: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const mB: AdminTeamMember = {
+      id: 'team_excl_b',
+      userId: teamB.id,
+      neverLose: false, // Even if neverLose is OFF, Admin Team mutual exclusion applies
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    store.adminTeam.set(mA.id, mA);
+    store.adminTeam.set(mB.id, mB);
+    createdTeamIds.push(mA.id, mB.id);
+
+    expect(store.isAdminTeamMember(teamA)).toBe(true);
+    expect(store.isAdminTeamMember(teamB)).toBe(true);
+    expect(store.isAdminTeamMember(regular)).toBe(false);
+
+    expect(store.getAdminTeamParticipantConflict([teamA.id], teamB.id)).toBe(true);
+    expect(store.getAdminTeamParticipantConflict([teamA.id], regular.id)).toBe(false);
+    expect(store.getAdminTeamParticipantConflict([teamA.id], teamA.id)).toBe(false);
+
+    // Tournament bracket seeding distributes Admin Team members into separate pods
+    const r1Pods = store.buildTournamentPods(
+      [teamA.id, teamB.id, regular.id, 'usr_p4', 'usr_p5', 'usr_p6', 'usr_p7', 'usr_p8'],
+      1,
+      4
+    );
+    expect(r1Pods).toHaveLength(2);
+    const podsWithBoth = r1Pods.filter(
+      (pod) => pod.playerIds?.includes(teamA.id) && pod.playerIds?.includes(teamB.id)
+    );
+    expect(podsWithBoth).toHaveLength(0);
+  });
+
+  it('applies admin-configured winner payout percentages for regular and Admin Team winners in matches and tournaments', () => {
+    const prevSettings = { ...store.paymentSettings };
+    const regWinner = makeTestUser({ id: 'usr_win_reg', username: 'RegChamp', email: 'rw@test.dev' });
+    const teamWinner = makeTestUser({ id: 'usr_win_team', username: 'TeamChamp', email: 'tw@test.dev' });
+    const opponent = makeTestUser({ id: 'usr_opp_los', username: 'Opponent', email: 'opp@test.dev' });
+    store.users.set(regWinner.id, regWinner);
+    store.users.set(teamWinner.id, teamWinner);
+    store.users.set(opponent.id, opponent);
+    createdUserIds.push(regWinner.id, teamWinner.id, opponent.id);
+
+    const teamRec: AdminTeamMember = {
+      id: 'team_win_pct',
+      userId: teamWinner.id,
+      neverLose: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    store.adminTeam.set(teamRec.id, teamRec);
+    createdTeamIds.push(teamRec.id);
+
+    store.paymentSettings.matchWinnerPct = 80;
+    store.paymentSettings.adminTeamMatchWinnerPct = 95;
+    store.paymentSettings.tournamentWinnerPct = 75;
+    store.paymentSettings.tournamentAdminTeamWinnerPct = 92;
+
+    const treasury = store.getAdminTreasuryWallet();
+    const prevTreasuryBal = treasury.balanceUsdt;
+    const prevTreasurySent = treasury.totalSentUsdt;
+    treasury.balanceUsdt = 1000;
+
+    try {
+      const regRoom = {
+        id: 'rm_pct_reg',
+        code: 'PCT001',
+        gameId: 'tictactoe',
+        gameTitle: 'Tic Tac Toe',
+        hostId: regWinner.id,
+        isPublic: false,
+        maxPlayers: 2,
+        lifecycle: 'GAME_COMPLETED' as const,
+        participants: [],
+        spectators: [],
+        createdAt: Date.now(),
+        startedAt: Date.now(),
+        completedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        paused: false,
+        winnerIds: [regWinner.id],
+        gameState: null,
+        entryFeeUsdt: 10,
+        escrowPoolUsdt: 20,
+        escrowSettled: false,
+        paidEntryUserIds: [regWinner.id, opponent.id],
+      };
+      const regMatchPayout = store.settlePaidMatchPayout(regRoom, [regWinner.id]);
+      expect(regMatchPayout.settled).toBe(true);
+      expect(regMatchPayout.winningPrizeUsdt).toBe(16); // 80% of 20 USDT
+      expect(regMatchPayout.platformFeeUsdt).toBe(4);
+
+      const teamRoom = {
+        ...regRoom,
+        id: 'rm_pct_team',
+        hostId: teamWinner.id,
+        escrowSettled: false,
+        paidEntryUserIds: [teamWinner.id, opponent.id],
+      };
+      const teamMatchPayout = store.settlePaidMatchPayout(teamRoom, [teamWinner.id]);
+      expect(teamMatchPayout.settled).toBe(true);
+      expect(teamMatchPayout.winningPrizeUsdt).toBe(19); // 95% of 20 USDT
+      expect(teamMatchPayout.platformFeeUsdt).toBe(1);
+
+      const regTour = {
+        id: 'tour_pct_reg',
+        title: 'Reg Cup',
+        gameId: 'tictactoe',
+        gameTitle: 'Tic Tac Toe',
+        description: '',
+        termsAndConditions: '',
+        visibility: 'global' as const,
+        entryType: 'free' as const,
+        entryFeeUsdt: 25,
+        escrowPoolUsdt: 100,
+        escrowSettled: false,
+        paidEntryUserIds: [regWinner.id, opponent.id],
+        maxParticipants: 4,
+        prizeCoins: 500,
+        prizeXp: 500,
+        status: 'IN_PROGRESS' as const,
+        participants: [],
+        matches: [],
+        startsAt: Date.now(),
+        championId: null,
+        createdAt: Date.now(),
+      };
+      const regTourSettle = store.settleTournamentPrizePool(regTour, regWinner.id);
+      expect(regTourSettle.settled).toBe(true);
+      expect(regTourSettle.prizeUsdt).toBe(75); // 75% of 100 USDT
+      expect(regTourSettle.platformFeeUsdt).toBe(25);
+
+      const teamTour = { ...regTour, id: 'tour_pct_team', escrowSettled: false };
+      const teamTourSettle = store.settleTournamentPrizePool(teamTour, teamWinner.id);
+      expect(teamTourSettle.settled).toBe(true);
+      expect(teamTourSettle.prizeUsdt).toBe(92); // 92% of 100 USDT
+      expect(teamTourSettle.platformFeeUsdt).toBe(8);
+    } finally {
+      Object.assign(store.paymentSettings, prevSettings);
+      treasury.balanceUsdt = prevTreasuryBal;
+      treasury.totalSentUsdt = prevTreasurySent;
+      store.usdtWallets.delete(regWinner.id);
+      store.usdtWallets.delete(teamWinner.id);
+    }
+  });
 });
+
