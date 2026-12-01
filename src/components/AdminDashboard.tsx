@@ -59,6 +59,7 @@ import type {
   UsdtWallet,
   UserNotificationItem,
   UserProfile,
+  WalletPromotionConfig,
 } from '../types/platform';
 import { computePlayerRanking } from '../utils/ranking';
 import { AvatarBadge } from './AvatarBadge';
@@ -2781,6 +2782,245 @@ export const AdminDashboard: React.FC<Props> = ({
                       </div>
                     </div>
                   )}
+
+                  {/* Player Crypto Wallet Promotion Area Settings (Text + Referral Exchange/Wallet Link + Publish/Hide Toggle) */}
+                  {paymentDraft && (() => {
+                    const promoDraft: WalletPromotionConfig = paymentDraft.walletPromo || {
+                      published: false,
+                      title: '',
+                      text: '',
+                      buttonLabel: 'Buy USDT on Exchange',
+                      buttonUrl: '',
+                    };
+                    const updatePromoDraft = (patch: Partial<WalletPromotionConfig>) => {
+                      setPaymentDraft({
+                        ...paymentDraft,
+                        walletPromo: { ...promoDraft, ...patch },
+                      });
+                    };
+                    const savePromoSettings = async (
+                      nextPromo: WalletPromotionConfig,
+                      successMsg: string
+                    ) => {
+                      const nextCfg = { ...paymentDraft, walletPromo: nextPromo };
+                      setPaymentDraft(nextCfg);
+                      const res = await apiCall(
+                        '/api/admin/payment-settings',
+                        'PUT',
+                        nextCfg,
+                        successMsg
+                      );
+                      if (res?.paymentSettings) setPaymentDraft(res.paymentSettings);
+                      if (res?.publicConfig) onPaymentConfigUpdated?.(res.publicConfig);
+                    };
+
+                    return (
+                      <div className="rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-6 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                              <Sparkles className="w-5 h-5 text-amber-400" />
+                              Player Crypto Wallet Promotion Area
+                            </h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                              Displayed directly under every player&apos;s USDT Crypto Wallet so users without USDT can click through to your referral exchange or crypto wallet to buy USDT.
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              savePromoSettings(
+                                { ...promoDraft, published: !promoDraft.published },
+                                !promoDraft.published
+                                  ? 'Wallet promotion section published for players!'
+                                  : 'Wallet promotion section hidden from players.'
+                              )
+                            }
+                            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                              promoDraft.published
+                                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                                : 'bg-slate-200 dark:bg-[#13244A] text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-white/10'
+                            }`}
+                          >
+                            {promoDraft.published ? (
+                              <>
+                                <Eye className="w-4 h-4" /> Promotion: Published
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="w-4 h-4" /> Promotion: Hidden
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                              Promotion Headline
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={120}
+                              value={promoDraft.title}
+                              onChange={(e) => updatePromoDraft({ title: e.target.value })}
+                              placeholder="e.g. Need USDT to Play?"
+                              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                              Button Label
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={80}
+                              value={promoDraft.buttonLabel}
+                              onChange={(e) => updatePromoDraft({ buttonLabel: e.target.value })}
+                              placeholder="e.g. Buy USDT on Binance"
+                              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div className="md:col-span-2">
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                Promotion Description Text
+                              </label>
+                              {(promoDraft.title || promoDraft.text) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    savePromoSettings(
+                                      { ...promoDraft, title: '', text: '' },
+                                      'Promotion text deleted.'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-400 hover:text-rose-300 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" /> Delete Text
+                                </button>
+                              )}
+                            </div>
+                            <textarea
+                              rows={3}
+                              maxLength={500}
+                              value={promoDraft.text}
+                              onChange={(e) => updatePromoDraft({ text: e.target.value })}
+                              placeholder="Write instructions or promo text for players who don't have USDT yet..."
+                              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div className="md:col-span-2">
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                Button Navigation Link (Admin Referral Exchange or Crypto Wallet URL)
+                              </label>
+                              {promoDraft.buttonUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => updatePromoDraft({ buttonUrl: '' })}
+                                  className="text-[11px] font-semibold text-slate-400 hover:text-rose-400 cursor-pointer"
+                                >
+                                  Clear Link
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="url"
+                              maxLength={500}
+                              value={promoDraft.buttonUrl}
+                              onChange={(e) => updatePromoDraft({ buttonUrl: e.target.value })}
+                              placeholder="https://your-referral-exchange-or-wallet-link.com"
+                              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#13244A] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Live Preview */}
+                        <div className="p-3.5 rounded-xl bg-gradient-to-r from-emerald-500/10 via-amber-500/10 to-sky-500/10 border border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-900/60 text-slate-200">
+                                {promoDraft.published ? 'Live Player Preview' : 'Preview (Currently Hidden)'}
+                              </span>
+                              {promoDraft.title && (
+                                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                  {promoDraft.title}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-300">
+                              {promoDraft.text || 'No promotion text set.'}
+                            </p>
+                          </div>
+                          {promoDraft.buttonUrl ? (
+                            <span className="px-3.5 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 shrink-0">
+                              {promoDraft.buttonLabel || 'Buy USDT'}
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-amber-400 font-semibold shrink-0">
+                              No button link set
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                savePromoSettings(
+                                  {
+                                    published: false,
+                                    title: '',
+                                    text: '',
+                                    buttonLabel: '',
+                                    buttonUrl: '',
+                                  },
+                                  'Wallet promotion deleted and hidden from players.'
+                                )
+                              }
+                              className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Delete All &amp; Hide
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updatePromoDraft({
+                                  title: 'Need USDT to Play?',
+                                  text: 'Don’t have USDT yet? Visit our recommended partner exchange or wallet to buy USDT and transfer straight to your Play Hive wallet.',
+                                  buttonLabel: 'Buy USDT on Exchange',
+                                  buttonUrl: 'https://www.binance.com/en/buy-sell-crypto',
+                                })
+                              }
+                              className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#13244A] hover:bg-slate-200 dark:hover:bg-[#1B3160] text-slate-700 dark:text-slate-200 font-semibold text-xs cursor-pointer"
+                            >
+                              Load Sample Text
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              savePromoSettings(
+                                promoDraft,
+                                'Wallet promotion settings saved!'
+                              )
+                            }
+                            className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" /> Save Promotion Settings
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Admin Treasury USDT Wallet (Receive + QR, Wallet Password, Top Up, Send to Player, Deposit Queue, Ledger) */}
                   {data.adminWallet && (

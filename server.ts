@@ -35,11 +35,13 @@ import {
   canUserSeeRoom,
   COSMETIC_CATALOG,
   CRYPTO_USD_RATES,
+  DEFAULT_WALLET_PROMO,
   getChainMeta,
   hashPassword,
   PAYMENT_PLANS,
   roundUsdt,
   sanitizeRoomForViewer,
+  sanitizeWalletPromoUrl,
   store,
   USDT_SUPPORTED_CHAINS,
   verifyPassword,
@@ -4721,6 +4723,37 @@ app.put('/api/admin/payment-settings', requireAdmin, (req, res) => {
     prev.tournamentAdminTeamWinnerPct ?? tournamentWinnerPct
   );
 
+  const prevPromo = prev.walletPromo || DEFAULT_WALLET_PROMO;
+  let nextWalletPromo = { ...prevPromo };
+  if (req.body?.walletPromo && typeof req.body.walletPromo === 'object') {
+    const rawPromo = req.body.walletPromo as Record<string, unknown>;
+    const urlCheck =
+      rawPromo.buttonUrl !== undefined
+        ? sanitizeWalletPromoUrl(rawPromo.buttonUrl)
+        : { ok: true as const, url: prevPromo.buttonUrl };
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+    nextWalletPromo = {
+      published:
+        typeof rawPromo.published === 'boolean' ? rawPromo.published : prevPromo.published,
+      title:
+        typeof rawPromo.title === 'string'
+          ? rawPromo.title.trim().slice(0, 120)
+          : prevPromo.title,
+      text:
+        typeof rawPromo.text === 'string'
+          ? rawPromo.text.trim().slice(0, 500)
+          : prevPromo.text,
+      buttonLabel:
+        typeof rawPromo.buttonLabel === 'string'
+          ? rawPromo.buttonLabel.trim().slice(0, 80)
+          : prevPromo.buttonLabel,
+      buttonUrl: urlCheck.url,
+    };
+  }
+
   store.paymentSettings = {
     ...prev,
     showPaymentMethods,
@@ -4736,6 +4769,7 @@ app.put('/api/admin/payment-settings', requireAdmin, (req, res) => {
     activeChain,
     chainAddresses: nextChainAddresses,
     cryptoInstructions,
+    walletPromo: nextWalletPromo,
   };
   store.applyChainToAllWallets(activeChain);
   store.saveNow();

@@ -559,6 +559,14 @@ export interface UsdtTransferRecord {
   verificationMessage?: string;
 }
 
+export interface WalletPromotionConfig {
+  published: boolean;
+  title: string;
+  text: string;
+  buttonLabel: string;
+  buttonUrl: string;
+}
+
 export interface PaymentSettings {
   showPaymentMethods: boolean;
   cryptoEnabled: boolean;
@@ -574,6 +582,7 @@ export interface PaymentSettings {
   chainAddresses: Record<UsdtChainId, string>;
   cryptoInstructions: string;
   wallets: CryptoWalletConfig[];
+  walletPromo?: WalletPromotionConfig;
 }
 
 export interface PublicPaymentConfig {
@@ -592,6 +601,7 @@ export interface PublicPaymentConfig {
   supportedChains: UsdtChainMeta[];
   cryptoInstructions: string;
   wallets: CryptoWalletConfig[];
+  walletPromo?: WalletPromotionConfig;
   plans: {
     id: PaymentPlanId;
     label: string;

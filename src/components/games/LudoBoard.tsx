@@ -104,6 +104,109 @@ export function rotateArrowChar(
   return ROTATABLE_ARROWS[(idx + rotSteps) % 4];
 }
 
+export interface DeviceDiceProfile {
+  key: string;
+  diceSize: number;
+  dockWidthClass: string;
+  boxClass: string;
+  eventClass: string;
+  turnClass: string;
+  pillClass: string;
+}
+
+export function getDeviceDiceProfile(
+  width: number,
+  height: number,
+  maximized: boolean
+): DeviceDiceProfile {
+  if (width < 400 || (width < 640 && (maximized || height < 720))) {
+    return {
+      key: 'mobile-compact',
+      diceSize: 56,
+      dockWidthClass: 'max-w-[min(84vw,300px)]',
+      boxClass: 'rounded-xl border-2 px-2.5 py-2 gap-1 min-h-[120px]',
+      eventClass: 'text-[11px] font-semibold',
+      turnClass: 'text-[11px] font-extrabold',
+      pillClass: 'text-[11px] font-bold px-2.5 py-0.5 rounded-lg',
+    };
+  }
+  if (width < 640) {
+    return {
+      key: 'mobile',
+      diceSize: 70,
+      dockWidthClass: 'max-w-[min(88vw,350px)]',
+      boxClass: 'rounded-2xl border-2 px-3 py-2.5 gap-1.5 min-h-[146px]',
+      eventClass: 'text-xs font-semibold',
+      turnClass: 'text-xs font-extrabold',
+      pillClass: 'text-xs font-bold px-3 py-1 rounded-lg',
+    };
+  }
+  if (width < 1024) {
+    if (maximized && height < 760) {
+      return {
+        key: 'tablet-compact',
+        diceSize: 72,
+        dockWidthClass: 'max-w-[min(78vw,400px)]',
+        boxClass: 'rounded-2xl border-2 px-3.5 py-2.5 gap-1.5 min-h-[150px]',
+        eventClass: 'text-xs font-semibold',
+        turnClass: 'text-xs font-extrabold',
+        pillClass: 'text-xs font-bold px-3 py-1 rounded-lg',
+      };
+    }
+    return {
+      key: 'tablet',
+      diceSize: 88,
+      dockWidthClass: 'max-w-[440px]',
+      boxClass: 'rounded-2xl border-2 px-4 py-3 gap-2 min-h-[180px]',
+      eventClass: 'text-xs font-semibold',
+      turnClass: 'text-xs font-extrabold',
+      pillClass: 'text-xs font-bold px-3.5 py-1 rounded-lg',
+    };
+  }
+  if (width < 1280) {
+    if (maximized && height < 820) {
+      return {
+        key: 'desktop-compact',
+        diceSize: 84,
+        dockWidthClass: 'max-w-[450px]',
+        boxClass: 'rounded-2xl border-2 px-4 py-3 gap-2 min-h-[172px]',
+        eventClass: 'text-xs font-semibold',
+        turnClass: 'text-xs font-extrabold',
+        pillClass: 'text-xs font-bold px-3.5 py-1 rounded-lg',
+      };
+    }
+    return {
+      key: 'desktop',
+      diceSize: 102,
+      dockWidthClass: 'max-w-[480px]',
+      boxClass: 'rounded-2xl border-2 px-5 py-3.5 gap-2.5 min-h-[206px]',
+      eventClass: 'text-xs font-semibold',
+      turnClass: 'text-sm font-extrabold',
+      pillClass: 'text-xs font-bold px-4 py-1.5 rounded-xl',
+    };
+  }
+  if (maximized && height < 860) {
+    return {
+      key: 'wide-compact',
+      diceSize: 90,
+      dockWidthClass: 'max-w-[460px]',
+      boxClass: 'rounded-2xl border-2 px-4 py-3 gap-2 min-h-[184px]',
+      eventClass: 'text-xs font-semibold',
+      turnClass: 'text-xs font-extrabold',
+      pillClass: 'text-xs font-bold px-3.5 py-1 rounded-lg',
+    };
+  }
+  return {
+    key: 'wide',
+    diceSize: 114,
+    dockWidthClass: 'max-w-[520px]',
+    boxClass: 'rounded-2xl border-2 px-6 py-4 gap-2.5 min-h-[224px]',
+    eventClass: 'text-[13px] font-semibold',
+    turnClass: 'text-sm font-extrabold',
+    pillClass: 'text-xs font-bold px-4 py-1.5 rounded-xl',
+  };
+}
+
 const COLOR_STYLES: Record<
   LudoColor,
   {
@@ -255,6 +358,30 @@ export const LudoBoard: React.FC<Props> = ({
     return init;
   });
   const [justSteppedKeys, setJustSteppedKeys] = useState<Record<string, boolean>>({});
+  const [diceProfile, setDiceProfile] = useState<DeviceDiceProfile>(() =>
+    typeof window !== 'undefined'
+      ? getDeviceDiceProfile(window.innerWidth, window.innerHeight, maximized)
+      : getDeviceDiceProfile(1024, 900, maximized)
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncProfile = () => {
+      const next = getDeviceDiceProfile(window.innerWidth, window.innerHeight, maximized);
+      setDiceProfile((prev) => (prev.key === next.key ? prev : next));
+    };
+    syncProfile();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onResize = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(syncProfile, 120);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [maximized]);
 
   const currentTurnUserId = state.playerOrder[state.currentTurnIndex];
   const turnColor: LudoColor = state.colors[currentTurnUserId] || 'yellow';
@@ -517,16 +644,16 @@ export const LudoBoard: React.FC<Props> = ({
     return (
       <div
         key="dice-dock-fixed"
-        className={`w-full ${boardMaxWidthClass} mx-auto rounded-2xl border-2 px-4 py-3 flex flex-col items-center justify-center gap-2 transition-colors duration-300 shadow-lg min-h-[184px]`}
+        className={`w-full ${diceProfile.dockWidthClass} mx-auto ${diceProfile.boxClass} flex flex-col items-center justify-center transition-all duration-300 shadow-lg`}
         style={{
           backgroundColor: diceTheme.fill,
           borderColor: diceTheme.border,
           color: boxTextColor,
         }}
       >
-        <div className="text-center space-y-0.5 min-h-[38px] flex flex-col items-center justify-center w-full">
+        <div className="text-center space-y-0.5 min-h-[34px] flex flex-col items-center justify-center w-full">
           <div
-            className="text-xs font-semibold line-clamp-1 max-w-full"
+            className={`${diceProfile.eventClass} line-clamp-1 max-w-full`}
             style={{ color: boxSubTextColor }}
           >
             {state.winnerUserId
@@ -535,7 +662,7 @@ export const LudoBoard: React.FC<Props> = ({
                 : `${winner?.username || 'Player'} won the Ludo match!`
               : state.lastEvent}
           </div>
-          <div className="text-xs font-extrabold flex items-center justify-center gap-2">
+          <div className={`${diceProfile.turnClass} flex items-center justify-center gap-2`}>
             <span
               className="w-2.5 h-2.5 rounded-full inline-block shrink-0 ring-2 ring-white/80"
               style={{ backgroundColor: diceTheme.light }}
@@ -557,9 +684,9 @@ export const LudoBoard: React.FC<Props> = ({
               : 'cursor-default'
           }`}
         >
-          <LudoDice3D value={displayedFace} rollTrigger={rollTrigger} size={88} />
+          <LudoDice3D value={displayedFace} rollTrigger={rollTrigger} size={diceProfile.diceSize} />
           <span
-            className="text-xs font-bold px-3.5 py-1 rounded-lg border transition-colors"
+            className={`${diceProfile.pillClass} border transition-colors`}
             style={{
               backgroundColor: canRoll
                 ? isYellowTurn

@@ -397,19 +397,27 @@ export const LudoDice3D: React.FC<LudoDice3DProps> = ({ value, rollTrigger, size
   if (webglFailed) {
     const activePips = CSS_PIP_LAYOUTS[value] || CSS_PIP_LAYOUTS[1];
     const isOne = value === 1;
+    const boxSize = Math.max(40, Math.round(size * 0.76));
+    const pipSize = Math.max(5, Math.round(boxSize * 0.14));
+    const onePipSize = Math.max(8, Math.round(boxSize * 0.22));
     return (
       <div
         className={`ludo-dice-scene flex items-center justify-center ${rollTrigger > 0 ? 'ludo-dice-rolling' : ''}`}
         style={{ width: size, height: size }}
       >
         <div
-          className="w-16 h-16 rounded-2xl border-2 border-amber-200/70 bg-gradient-to-br from-[#FFFDF9] to-[#E6DCCB] shadow-lg grid grid-cols-3 grid-rows-3 p-2.5 gap-1"
+          style={{ width: boxSize, height: boxSize, padding: Math.max(6, Math.round(boxSize * 0.15)) }}
+          className="rounded-2xl border-2 border-amber-200/70 bg-gradient-to-br from-[#FFFDF9] to-[#E6DCCB] shadow-lg grid grid-cols-3 grid-rows-3 gap-1"
         >
           {Array.from({ length: 9 }, (_, idx) => (
             <div key={idx} className="flex items-center justify-center">
               {activePips.includes(idx) && (
                 <span
-                  className={`rounded-full shadow-inner ${isOne ? 'w-3.5 h-3.5 bg-[#E11D48]' : 'w-2.5 h-2.5 bg-slate-900'}`}
+                  style={{
+                    width: isOne ? onePipSize : pipSize,
+                    height: isOne ? onePipSize : pipSize,
+                  }}
+                  className={`rounded-full shadow-inner ${isOne ? 'bg-[#E11D48]' : 'bg-slate-900'}`}
                 />
               )}
             </div>

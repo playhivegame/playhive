@@ -60,6 +60,20 @@ import { InviteShareBar } from './InviteShareBar';
 import { PerformanceBadgeList, RankBadge } from './RankBadge';
 import { TournamentBracketTree } from './TournamentBracketTree';
 
+function getSafeHttpUrl(raw?: string): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 interface SocialProps {
   currentUser: UserProfile | null;
   players: SocialPlayerView[];
@@ -1704,6 +1718,7 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
 
           {/* Player Multi-Chain USDT Wallet (USDT-Only: Receive + QR, Send + Password, Deposit, Security & Ledger) */}
           {usdtWallet && (
+            <>
             <div
               ref={walletSectionRef}
               className="rounded-2xl bg-white dark:bg-[#0D1A38] border border-slate-200 dark:border-white/10 p-5 space-y-4"
@@ -2224,6 +2239,51 @@ export const ProfileAndRewardsView: React.FC<ProfileViewProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Admin-Controlled Promotion Area under Crypto Wallet (Buy USDT via Partner Exchange / Wallet) */}
+            {(() => {
+              const promo = paymentConfig?.walletPromo;
+              if (!promo || !promo.published) return null;
+              const safeUrl = getSafeHttpUrl(promo.buttonUrl);
+              const hasTitle = Boolean(promo.title?.trim());
+              const hasText = Boolean(promo.text?.trim());
+              if (!hasTitle && !hasText && !safeUrl) return null;
+
+              return (
+                <div className="rounded-2xl bg-gradient-to-r from-emerald-500/12 via-amber-500/10 to-sky-500/12 border border-emerald-500/30 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-display font-bold text-slate-900 dark:text-white">
+                        <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>{hasTitle ? promo.title : 'Get USDT'}</span>
+                      </span>
+                      {usdtWallet.balanceUsdt <= 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-500 dark:text-amber-300 text-[10px] font-bold">
+                          0.00 USDT Balance
+                        </span>
+                      )}
+                    </div>
+                    {hasText && (
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {promo.text}
+                      </p>
+                    )}
+                  </div>
+                  {safeUrl && (
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-2 shrink-0 shadow-sm transition-colors"
+                    >
+                      <span>{promo.buttonLabel?.trim() || 'Buy USDT'}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+              );
+            })()}
+            </>
           )}
 
           {/* Miniclip-Style Performance Badges */}

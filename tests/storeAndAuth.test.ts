@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_WALLET_PROMO,
   hashPassword,
   roundUsdt,
+  sanitizeWalletPromoUrl,
   store,
   verifyPassword,
 } from '../server/store.ts';
@@ -50,5 +52,40 @@ describe('Store tokens & USDT escrow math', () => {
     expect(roundUsdt(10.129)).toBe(10.13);
     expect(store.computeWinningPrizeUsdt(20, 10)).toBe(18);
     expect(store.computeWinningPrizeUsdt(20, 99)).toBe(10); // Clamped to max 50%
+  });
+
+  it('validates wallet promotion navigation URLs and reflects publish/hide state in public config', () => {
+    expect(sanitizeWalletPromoUrl('')).toEqual({ ok: true, url: '' });
+    expect(sanitizeWalletPromoUrl('https://accounts.binance.com/register?ref=PLAYHIVE')).toEqual({
+      ok: true,
+      url: 'https://accounts.binance.com/register?ref=PLAYHIVE',
+    });
+    expect(sanitizeWalletPromoUrl('www.okx.com/join/playhive')).toEqual({
+      ok: true,
+      url: 'https://www.okx.com/join/playhive',
+    });
+    expect(sanitizeWalletPromoUrl('javascript:alert(1)').ok).toBe(false);
+    expect(sanitizeWalletPromoUrl('data:text/html,<script>alert(1)</script>').ok).toBe(false);
+
+    const prevPromo = store.paymentSettings.walletPromo;
+    try {
+      store.paymentSettings.walletPromo = {
+        published: false,
+        title: 'Custom Exchange',
+        text: 'Buy USDT easily',
+        buttonLabel: 'Go to Exchange',
+        buttonUrl: 'https://example.com/buy-usdt',
+      };
+      const hiddenCfg = store.getPublicPaymentConfig();
+      expect(hiddenCfg.walletPromo?.published).toBe(false);
+      expect(hiddenCfg.walletPromo?.buttonUrl).toBe('https://example.com/buy-usdt');
+
+      store.paymentSettings.walletPromo.published = true;
+      const shownCfg = store.getPublicPaymentConfig();
+      expect(shownCfg.walletPromo?.published).toBe(true);
+      expect(DEFAULT_WALLET_PROMO.buttonUrl).toMatch(/^https:\/\//);
+    } finally {
+      store.paymentSettings.walletPromo = prevPromo;
+    }
   });
 });

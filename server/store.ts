@@ -35,6 +35,7 @@ import type {
   UsdtWallet,
   UserNotificationItem,
   UserProfile,
+  WalletPromotionConfig,
 } from '../src/types/platform.ts';
 import {
   getSupabaseSyncDiagnostics,
@@ -60,6 +61,35 @@ export function verifyPassword(password: string, hash?: string, salt?: string): 
   const target = Buffer.from(hash, 'hex');
   if (derived.length !== target.length) return false;
   return crypto.timingSafeEqual(derived, target);
+}
+
+export const DEFAULT_WALLET_PROMO: WalletPromotionConfig = {
+  published: true,
+  title: 'Need USDT to Play?',
+  text: 'Don’t have USDT yet? Visit our recommended partner exchange or wallet to buy USDT and transfer straight to your Play Hive wallet.',
+  buttonLabel: 'Buy USDT on Exchange',
+  buttonUrl: 'https://www.binance.com/en/buy-sell-crypto',
+};
+
+export function sanitizeWalletPromoUrl(
+  raw: unknown
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = String(raw ?? '').trim().slice(0, 500);
+  if (!trimmed) return { ok: true, url: '' };
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  const candidate = hasExplicitScheme ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, error: 'Promotion navigation link must start with https:// or http://' };
+    }
+    if (!parsed.hostname || parsed.hostname.length < 3 || !parsed.hostname.includes('.')) {
+      return { ok: false, error: 'Please enter a valid exchange or wallet website URL' };
+    }
+    return { ok: true, url: parsed.toString() };
+  } catch {
+    return { ok: false, error: 'Please enter a valid exchange or wallet website URL' };
+  }
 }
 
 export interface StoredCredentials {
@@ -399,6 +429,7 @@ class PlatformStore {
         enabled: true,
       },
     ],
+    walletPromo: { ...DEFAULT_WALLET_PROMO },
   };
 
   private stateFilePath = path.resolve(process.cwd(), '.data', 'playhive-state.json');
@@ -1066,6 +1097,9 @@ class PlatformStore {
         this.paymentSettings.showPaymentMethods && this.paymentSettings.cryptoEnabled
           ? [usdtOnlyWallet]
           : [],
+      walletPromo: this.paymentSettings.walletPromo
+        ? { ...this.paymentSettings.walletPromo }
+        : { ...DEFAULT_WALLET_PROMO },
       plans: PAYMENT_PLANS,
     };
   }

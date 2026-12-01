@@ -11,6 +11,7 @@ import {
   setSnakeDirection,
   stepSnakeArenaTick,
 } from '../src/engines/gameEngines.ts';
+import { getDeviceDiceProfile } from '../src/components/games/LudoBoard.tsx';
 
 describe('Tic Tac Toe engine', () => {
   it('assigns symbols, rejects invalid turns, and detects row win', () => {
@@ -254,6 +255,21 @@ describe('Ludo engine', () => {
       { id: 3, progress: 40 },
     ];
     expect(getAutoMovableLudoPawnId(team, 'p1')).toBe(3);
+  });
+
+  it('scales Ludo 3D dice and background box proportions by device viewport', () => {
+    const smallMobile = getDeviceDiceProfile(360, 680, false);
+    const mobile = getDeviceDiceProfile(430, 840, false);
+    const tablet = getDeviceDiceProfile(768, 1024, false);
+    const desktop = getDeviceDiceProfile(1180, 900, false);
+    const wide = getDeviceDiceProfile(1440, 950, false);
+    const mobileMax = getDeviceDiceProfile(430, 840, true);
+
+    expect(smallMobile.diceSize).toBeLessThan(mobile.diceSize);
+    expect(mobile.diceSize).toBeLessThan(tablet.diceSize);
+    expect(tablet.diceSize).toBeLessThan(desktop.diceSize);
+    expect(desktop.diceSize).toBeLessThan(wide.diceSize);
+    expect(mobileMax.diceSize).toBeLessThanOrEqual(smallMobile.diceSize);
   });
 });
 
